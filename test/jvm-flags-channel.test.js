@@ -265,3 +265,75 @@ test("COOEE_NO_GRADLE_PROPS=1 leaves gradle.properties alone", () => {
   `);
   assert.equal(out, "untouched");
 });
+
+test("a gradle.properties without a final newline is not glued onto", () => {
+  const guh = scratch("guh");
+  fs.writeFileSync(path.join(guh, "gradle.properties"), "org.gradle.jvmargs=-Xmx4g");
+  const out = run(`
+    GRADLE_USER_HOME="${guh}"
+    COOEE_JVM_FLAGS="-Dfile.encoding=UTF-8"
+    cooee_gradle_props_jvm_flags >/dev/null
+    COOEE_PROVIDER=claude cooee_gradle_daemon_idletimeout >/dev/null
+    cat "${guh}/gradle.properties"
+  `);
+  assert.equal(
+    out,
+    "org.gradle.jvmargs=-Xmx4g\nsystemProp.file.encoding=UTF-8\norg.gradle.daemon.idletimeout=900000",
+  );
+});
+
+test("the proxy flags are worked out without touching JAVA_TOOL_OPTIONS", () => {
+  const out = run(`
+    cooee_jvm_proxy_flags
+    echo "jto=[\${JAVA_TOOL_OPTIONS:-}]"
+  `, {
+    HTTPS_PROXY: "http://user:pw@proxy.local:3128",
+    NO_PROXY: ".svc,example.com",
+    JAVA_TOOL_OPTIONS: null,
+    https_proxy: null, HTTP_PROXY: null, http_proxy: null, no_proxy: null,
+  });
+  assert.equal(
+    out,
+    "-Dhttp.proxyHost=proxy.local -Dhttps.proxyHost=proxy.local -Dhttp.proxyPort=3128 " +
+      "-Dhttps.proxyPort=3128 -Dhttp.nonProxyHosts=localhost|127.0.0.1|[::1]|*.svc|example.com\njto=[]",
+  );
+});
+
+test("the fast path retires an earlier version's jvmargs line and pins the current flags", () => {
+  const guh = scratch("guh");
+  const home = scratch("home");
+  fs.mkdirSync(path.join(home, ".config/coo-ee"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".config/coo-ee/cacerts"), "");
+  const store = path.join(home, ".config/coo-ee/cacerts");
+  fs.writeFileSync(
+    path.join(guh, "gradle.properties"),
+    `org.gradle.jvmargs=-Djavax.net.ssl.trustStore=${store} -Dhttps.proxyHost=p -Dhttps.proxyPort=1111 -Dfile.encoding=UTF-8\n`,
+  );
+  const out = run(`
+    GRADLE_USER_HOME="${guh}"; HOME="${home}"; COOEE_PROVIDER=claude
+    cooee_gradle_props_fastpath >/dev/null
+    cat "${guh}/gradle.properties"
+  `, {
+    HTTPS_PROXY: "http://p:2222", https_proxy: null, HTTP_PROXY: null, http_proxy: null,
+    NO_PROXY: null, no_proxy: null,
+  });
+  assert.equal(
+    out,
+    [
+      `systemProp.javax.net.ssl.trustStore=${store}`,
+      "systemProp.http.proxyHost=p",
+      "systemProp.https.proxyHost=p",
+      "systemProp.http.proxyPort=2222",
+      "systemProp.https.proxyPort=2222",
+      "systemProp.http.nonProxyHosts=localhost|127.0.0.1|[::1]",
+      "systemProp.file.encoding=UTF-8",
+      "org.gradle.daemon.idletimeout=900000",
+    ].join("\n"),
+  );
+});
+
+test("the fast path runs the gradle.properties fixup", () => {
+  const footer = fs.readFileSync(path.join(__dirname, "../modules/_footer.sh"), "utf8");
+  const fast = footer.slice(footer.indexOf("if cooee_already_provisioned; then"));
+  assert.ok(fast.slice(0, fast.indexOf("return 0")).includes("cooee_gradle_props_fastpath"));
+});

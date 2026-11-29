@@ -282,6 +282,7 @@ cooee_gradle_props_jvm_flags() {
     warn "java: can't create $guh; skipping user-dir gradle.properties JVM-flag write."; return 0; }
 
   cooee_gradle_props_retire_jvmargs "$props"
+  cooee_props_end_line "$props"
 
   # A -D flag the user put on their own org.gradle.jvmargs still counts as set.
   local jvmargs=""
@@ -393,11 +394,36 @@ cooee_gradle_daemon_idletimeout() {
     log "java: $props already sets org.gradle.daemon.idletimeout; leaving it as-is."
     return 0
   fi
+  cooee_props_end_line "$props"
   if printf 'org.gradle.daemon.idletimeout=%s\n' "$ms" >> "$props"; then
     ok "java: set org.gradle.daemon.idletimeout=$ms in $props (idle daemons stop after $((ms / 60000)) min)."
   else
     warn "java: couldn't write $props; leaving the daemon idle timeout alone."
   fi
+}
+
+# A properties file that doesn't end in a newline would have the next appended
+# line glued onto its last value (`org.gradle.jvmargs=-Xmx4gsystemProp.…`, which
+# stops the daemon starting). End it with one before appending.
+cooee_props_end_line() {  # <props file>
+  [[ -s "$1" && -n "$(tail -c 1 "$1")" ]] || return 0
+  printf '\n' >> "$1" || true
+}
+
+# Fast-path companion to the two above: a box the SessionStart hook re-runs takes
+# the fast path and never reaches module_java, so a box provisioned by an earlier
+# version would keep the user-dir org.gradle.jvmargs that overrides every
+# project's heap. Works out the cloud flags without side effects (the truststore
+# an earlier run made, this session's proxy, UTF-8), then pins them and the idle
+# timeout exactly as a full run does.
+cooee_gradle_props_fastpath() {
+  local -a flags=()
+  [[ -f "$HOME/.config/coo-ee/cacerts" ]] && flags+=("-Djavax.net.ssl.trustStore=$HOME/.config/coo-ee/cacerts")
+  local proxy
+  proxy="$(cooee_jvm_proxy_flags)" && [[ -n "$proxy" ]] && flags+=("$proxy")
+  flags+=("-Dfile.encoding=UTF-8")
+  COOEE_JVM_FLAGS="${flags[*]}" cooee_gradle_props_jvm_flags
+  cooee_gradle_daemon_idletimeout
 }
 
 # Cloud fix: Maven Central answers HTTP 429 to cloud sessions. They leave through a
@@ -605,6 +631,7 @@ cooee_gradle_props_network_retry() {  # <props file>
   local -a added=()
   mkdir -p "$(dirname "$props")" 2>/dev/null || {
     warn "java: can't create $(dirname "$props"); leaving Gradle's network retries at their defaults."; return 0; }
+  cooee_props_end_line "$props"
   for kv in \
     "systemProp.org.gradle.internal.network.retry.max.attempts=${COOEE_GRADLE_RETRY_ATTEMPTS:-6}" \
     "systemProp.org.gradle.internal.network.retry.initial.backOff=${COOEE_GRADLE_RETRY_BACKOFF_MS:-2000}"; do
