@@ -676,7 +676,8 @@ Knobs:
 | `COO_MAVEN_URL`, `COO_MAVEN_USER`, `COO_MAVEN_TOKEN` | A private Maven cache. With all three set when Gradle runs, the init script resolves Central, Google Maven and the plugin portal through it — see [A private Maven cache](#a-private-maven-cache). |
 | `COOEE_MAVEN_CACHE_BYPASS` | `group:module` entries, comma-separated, that skip the private Maven cache and resolve from the GCS mirror (default `org.jetbrains.kotlin:kotlin-native-prebuilt`, which the cache won't serve) — see [A private Maven cache](#a-private-maven-cache). |
 | `COOEE_GRADLE_RETRY_ATTEMPTS` / `COOEE_GRADLE_RETRY_BACKOFF_MS` | Gradle network retries written to the user-dir `gradle.properties` (default `6` / `2000`); a value already there wins. |
-| `COOEE_NO_GRADLE_PROPS=1` | Don't pin the cloud JVM flags on `org.gradle.jvmargs` in the user-dir `gradle.properties` (`$GRADLE_USER_HOME/gradle.properties`). The `java` module writes them there (merge-safe, never overriding a property you set yourself): the proxy host/port + `nonProxyHosts`, the extra-CA truststore, and `-Dfile.encoding=UTF-8`. This is the **primary** channel for those flags — see [JVM flags and `JAVA_TOOL_OPTIONS`](#jvm-flags-and-java_tool_options). |
+| `COOEE_NO_GRADLE_PROPS=1` | Don't write the cloud JVM flags, nor the daemon idle timeout, to the user-dir `gradle.properties` (`$GRADLE_USER_HOME/gradle.properties`). The `java` module writes each flag as a `systemProp.<name>=<value>` line (merge-safe, never overriding a property you set yourself): the proxy host/port + `nonProxyHosts`, the extra-CA truststore, and `file.encoding=UTF-8`. It never writes `org.gradle.jvmargs` there, which would replace every project's own (its `-Xmx`), and it takes back off the line an earlier version wrote. This is the **primary** channel for those flags — see [JVM flags and `JAVA_TOOL_OPTIONS`](#jvm-flags-and-java_tool_options). |
+| `COOEE_GRADLE_DAEMON_IDLE_MS` | Gradle's daemon idle timeout, written to the user-dir `gradle.properties` as `org.gradle.daemon.idletimeout` (default `900000`, 15 minutes, in an agent sandbox only; Gradle's own is 3 hours). Idle daemons from checkouts an agent has moved on from otherwise hold gigabytes. Set it to apply anywhere, `0` to leave Gradle's default; a value already there wins. |
 | `COOEE_NO_NSS_CA=1` | Don't import the extra/proxy CAs into the browser NSS database at `~/.pki/nssdb`. By default every run (fast path included) does, whenever extra CAs exist: Chromium on Linux — Playwright's, or one the provider's image ships — ignores `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and the system store, so behind a TLS-terminating sandbox proxy every HTTPS page fails with `net::ERR_CERT_AUTHORITY_INVALID` without it. `certutil` comes from `nixpkgs#nss.tools` when it isn't on `PATH`. |
 | `COOEE_SWIFT_SYSTEM_DEPS=0` | `swift`: print the distro packages the official toolchain links against instead of installing them as root. |
 | `COOEE_NO_COMPOSE_CLI=1` | `compose`: link the skill but don't install the `compose-preview` CLI; the skill then bootstraps it on first use. |
@@ -910,12 +911,22 @@ not forwarding it: a harness snapshot is a diff of what the hook changed, so a
 variable left exactly as found never enters the preamble at all — which is also
 the only way to keep the *container's own* (equally space-laden) value out of it.
 
-Gradle — the consumer that actually needs these flags — gets them from
-`org.gradle.jvmargs` in the user-dir `gradle.properties` instead. That file is
-parsed as properties rather than shell (spaces are simply fine), needs no
-environment inheritance, and reaches the client, its daemon, and every forked
-worker, including a daemon started by an IDE or a bare `./gradlew` that never saw
-the provisioning shell. Opt out with `COOEE_NO_GRADLE_PROPS=1`.
+Gradle — the consumer that actually needs these flags — gets them as
+`systemProp.<name>=<value>` lines in the user-dir `gradle.properties` instead,
+the channel Gradle documents for a proxy and a truststore. That file is parsed
+as properties rather than shell (spaces and pipes are simply fine), needs no
+environment inheritance, and reaches the client and its daemon, including a
+daemon started by an IDE or a bare `./gradlew` that never saw the provisioning
+shell. Opt out with `COOEE_NO_GRADLE_PROPS=1`.
+
+Not `org.gradle.jvmargs`: a user-dir property *replaces* the project's, so a
+user-dir `org.gradle.jvmargs` silently drops every checkout's own `-Xmx` and GC
+settings and leaves each daemon uncapped (a quarter of RAM). An earlier version
+wrote the flags there; the `java` module now removes a line holding only them,
+and takes them off a line of your own while leaving your arguments. In an agent
+sandbox it also sets `org.gradle.daemon.idletimeout` to 15 minutes
+(`COOEE_GRADLE_DAEMON_IDLE_MS`), so daemons from checkouts the agent has left
+stop holding memory.
 
 Adding a new JVM flag? Route it through `cooee_add_jvm_flag` so it reaches both
 channels; a bare `add_env JAVA_TOOL_OPTIONS …` would reach only the profile.

@@ -167,7 +167,7 @@ add_env() {  # add_env KEY VALUE — export now and persist for later shells
 # $COOEE_PROFILE (`export KEY=%q`, properly quoted), so a shell that sources the
 # profile gets them. What replaces the harness path for Gradle — the consumer
 # that actually needs these flags — is $GRADLE_USER_HOME/gradle.properties; see
-# cooee_gradle_props_jvmargs.
+# cooee_gradle_props_jvm_flags.
 COOEE_ENV_SHELL_ONLY="${COOEE_ENV_SHELL_ONLY:-JAVA_TOOL_OPTIONS}"
 
 cooee_env_is_shell_only() {  # <key>
@@ -197,10 +197,11 @@ cooee_restore_java_tool_options() {
 }
 
 # Every JVM flag the cloud fixes added this run, so the java module can also pin
-# them through Gradle's own channel (org.gradle.jvmargs in the user-dir
-# gradle.properties). That file is read by the Gradle client, its daemon, and
-# every forked worker, needs no environment inheritance, and — unlike a harness
-# env file — is not parsed as shell, so spaces in the value are simply fine.
+# them through Gradle's own channel (systemProp lines in the user-dir
+# gradle.properties). That file is read by the Gradle client and its daemon,
+# needs no environment inheritance, and — unlike a harness env file — is not
+# parsed as shell, so spaces and pipes in a value are simply fine. Every flag
+# must be a -D system property: that is all the channel can carry.
 COOEE_JVM_FLAGS=""
 
 # Append <flags> to JAVA_TOOL_OPTIONS (for this run and the persisted profile)
@@ -780,7 +781,7 @@ cooee_trust_cas_in_jdk() {  # cooee_trust_cas_in_jdk <java_home>
   # that word-splits it) can't break it into a bogus second command — the source
   # of the stray "...trustStorePassword=changeit: command not found" noise.
   cooee_add_jvm_flag "-Djavax.net.ssl.trustStore=$store"
-  ok "JDK now trusts ${#extra[@]} extra CA(s) (JAVA_TOOL_OPTIONS + org.gradle.jvmargs)."
+  ok "JDK now trusts ${#extra[@]} extra CA(s) (JAVA_TOOL_OPTIONS + gradle.properties)."
 }
 
 # Cloud fix, the browser half of the one above: Chromium on Linux (Playwright's,
@@ -864,14 +865,26 @@ cooee_trust_cas_in_nss() {
 # java — reads) so Gradle routes through the proxy. No-op when no proxy is set
 # (the laptop case), so it's always safe to call.
 cooee_jvm_proxy_opts() {
+  local opts
+  opts="$(cooee_jvm_proxy_flags)" || { warn "could not parse a proxy host from the http(s) proxy in the environment; skipping JVM proxy flags."; return 0; }
+  [[ -n "$opts" ]] || { log "No http(s) proxy in the environment; JVM proxy flags not needed."; return 0; }
+  cooee_add_jvm_flag "$opts"
+  ok "JVM routed through the sandbox proxy (Gradle wrapper/daemon will reach the network)."
+}
+
+# The JVM proxy flags for the http(s) proxy in the environment, printed, with no
+# side effects: empty with no proxy, a failure when its host can't be parsed.
+# Also what the fast path pins in gradle.properties, so a proxy port that moved
+# between sessions is picked up.
+cooee_jvm_proxy_flags() {
   local proxy="${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-}}}}"
-  [[ -n "$proxy" ]] || { log "No http(s) proxy in the environment; JVM proxy flags not needed."; return 0; }
+  [[ -n "$proxy" ]] || return 0
 
   # Parse host:port out of a proxy URL: strip scheme, any user:pass@, any path.
   local hp="${proxy#*://}"; hp="${hp##*@}"; hp="${hp%%/*}"
   local host="${hp%%:*}" port=""
   [[ "$hp" == *:* ]] && port="${hp##*:}"
-  [[ -n "$host" ]] || { warn "could not parse proxy host from '$proxy'; skipping JVM proxy flags."; return 0; }
+  [[ -n "$host" ]] || return 1
 
   # Never proxy loopback; carry NO_PROXY through (comma list -> Java's pipe list,
   # leading-dot suffixes -> *. wildcards).
@@ -888,10 +901,7 @@ cooee_jvm_proxy_opts() {
 
   local opts="-Dhttp.proxyHost=$host -Dhttps.proxyHost=$host"
   [[ -n "$port" ]] && opts="$opts -Dhttp.proxyPort=$port -Dhttps.proxyPort=$port"
-  opts="$opts -Dhttp.nonProxyHosts=$nph"
-
-  cooee_add_jvm_flag "$opts"
-  ok "JVM routed through proxy $host${port:+:$port} (Gradle wrapper/daemon will reach the network)."
+  printf '%s\n' "$opts -Dhttp.nonProxyHosts=$nph"
 }
 
 # Cloud fix: force a UTF-8 locale + JVM file encoding so the JVM and Gradle can

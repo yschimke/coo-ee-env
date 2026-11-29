@@ -224,10 +224,12 @@ module_java() {
   cooee_trust_cas_in_jdk "$JAVA_HOME"
   cooee_jvm_proxy_opts
   cooee_jvm_utf8_opts
-  # Pin the same flags through Gradle's own canonical channel (user-dir
-  # gradle.properties). This is the channel that actually carries them to a
-  # build: JAVA_TOOL_OPTIONS is shell-only now and is restored before we exit.
-  cooee_gradle_props_jvmargs
+  # Pin the same flags through Gradle's own canonical channel (systemProp lines
+  # in the user-dir gradle.properties). This is the channel that actually carries
+  # them to a build: JAVA_TOOL_OPTIONS is shell-only now and is restored before
+  # we exit.
+  cooee_gradle_props_jvm_flags
+  cooee_gradle_daemon_idletimeout
   # Before the prefetch, so the prefetch's own downloads already take the mirror
   # and ride out a 429.
   cooee_gradle_maven_mirror
@@ -241,30 +243,35 @@ module_java() {
 
 # Cloud fix, the Gradle-native companion to the JAVA_TOOL_OPTIONS flags: pin
 # every flag the cloud fixes added (see cooee_add_jvm_flag — proxy host/port +
-# nonProxyHosts, the extra-CA truststore, -Dfile.encoding=UTF-8) on
-#   org.gradle.jvmargs
-# in the *user-dir* gradle.properties ($GRADLE_USER_HOME/gradle.properties,
-# default ~/.gradle/gradle.properties).
+# nonProxyHosts, the extra-CA truststore, file.encoding) as
+#   systemProp.<name>=<value>
+# lines in the *user-dir* gradle.properties ($GRADLE_USER_HOME/gradle.properties,
+# default ~/.gradle/gradle.properties). Gradle sets each one as a system property
+# of the build JVM (the daemon), which is what its HTTP client, TLS and dependency
+# resolution read; it is the channel Gradle documents for a proxy and a
+# truststore.
 #
-# This is now the PRIMARY channel, not a backstop. JAVA_TOOL_OPTIONS is no longer
+# Not org.gradle.jvmargs: a user-dir property REPLACES the project's own. A
+# user-dir org.gradle.jvmargs therefore silently dropped every checkout's
+# `-Xmx`/GC settings, leaving each daemon uncapped (a quarter of RAM): an agent
+# box with a few checkouts ran out of memory on build daemons alone. An earlier
+# version of this module wrote that line; cooee_gradle_props_retire_jvmargs
+# takes its flags back off.
+#
+# This is the PRIMARY channel, not a backstop. JAVA_TOOL_OPTIONS is not
 # forwarded to harness env files (see COOEE_ENV_SHELL_ONLY: harnesses replay
 # those as unquoted shell, and a value with spaces and pipes turns into a spray
 # of bogus commands on every command the agent runs) and is restored to its entry
-# value before we exit. gradle.properties has neither problem: Gradle parses it
-# as properties, it needs no environment inheritance, and it reaches the client,
-# its daemon, and every forked worker — including a daemon started by an IDE or a
-# bare ./gradlew, which never saw this shell.
+# value before we exit. gradle.properties is parsed as properties, needs no
+# environment inheritance, and reaches a daemon started by an IDE or a bare
+# ./gradlew that never saw this shell.
 #
-# Merge-safe and idempotent — never clobbers a user's existing heap/other args:
-#   * no gradle.properties / no org.gradle.jvmargs line -> append a fresh line
-#     with our flags.
-#   * an org.gradle.jvmargs line -> append only the flags whose *property name*
-#     (the -Dkey= prefix) isn't already on it, so a value the user chose
-#     deliberately (a different charset, their own proxy) always wins.
+# Merge-safe and idempotent: a property the user already set, as a systemProp
+# line or as a -D flag on their own org.gradle.jvmargs, always wins.
 # Opt out entirely with COOEE_NO_GRADLE_PROPS=1.
-cooee_gradle_props_jvmargs() {
+cooee_gradle_props_jvm_flags() {
   if [[ "${COOEE_NO_GRADLE_PROPS:-0}" == 1 ]]; then
-    log "java: skipping user-dir gradle.properties JVM-args write (COOEE_NO_GRADLE_PROPS=1)."
+    log "java: skipping user-dir gradle.properties JVM-flag write (COOEE_NO_GRADLE_PROPS=1)."
     return 0
   fi
   [[ -n "${COOEE_JVM_FLAGS:-}" ]] || { log "java: no cloud JVM flags to pin in gradle.properties."; return 0; }
@@ -272,44 +279,151 @@ cooee_gradle_props_jvmargs() {
   local guh="${GRADLE_USER_HOME:-$HOME/.gradle}"
   local props="$guh/gradle.properties"
   mkdir -p "$guh" 2>/dev/null || {
-    warn "java: can't create $guh; skipping user-dir gradle.properties JVM-args write."; return 0; }
+    warn "java: can't create $guh; skipping user-dir gradle.properties JVM-flag write."; return 0; }
 
-  # Existing org.gradle.jvmargs line (empty when absent) — used to decide which
-  # of our flags are already represented.
-  local existing=""
-  [[ -f "$props" ]] && existing=$(grep -E '^[[:space:]]*org\.gradle\.jvmargs[[:space:]]*=' "$props" | head -1)
+  cooee_gradle_props_retire_jvmargs "$props"
+  cooee_props_end_line "$props"
 
-  local -a add=()
-  local flag key
+  # A -D flag the user put on their own org.gradle.jvmargs still counts as set.
+  local jvmargs=""
+  [[ -f "$props" ]] && { jvmargs=$(grep -E '^[[:space:]]*org\.gradle\.jvmargs[[:space:]]*=' "$props" | head -1) || true; }
+
+  local -a added=()
+  local flag kv key
   for flag in $COOEE_JVM_FLAGS; do
-    key="${flag%%=*}="                       # -Dfile.encoding=UTF-8 -> -Dfile.encoding=
-    [[ "$existing" == *"$key"* ]] && continue
-    add+=("$flag")
-  done
-  if (( ! ${#add[@]} )); then
-    log "java: $props already carries every cloud JVM flag; leaving it as-is."
-    return 0
-  fi
-
-  if [[ -z "$existing" ]]; then
-    if printf 'org.gradle.jvmargs=%s\n' "${add[*]}" >> "$props"; then
-      ok "java: set org.gradle.jvmargs=${add[*]} in $props."
-    else
-      warn "java: couldn't write $props; skipping user-dir gradle.properties JVM-args write."
+    if [[ "$flag" != -D*=* ]]; then
+      warn "java: $flag is not a system property; not pinning it in $props."
+      continue
     fi
+    kv="${flag#-D}"; key="${kv%%=*}"
+    [[ "$jvmargs" == *"-D$key="* ]] && continue
+    [[ -f "$props" ]] && grep -qE "^[[:space:]]*systemProp\.${key//./\\.}[[:space:]]*=" "$props" && continue
+    printf 'systemProp.%s\n' "$kv" >> "$props" || {
+      warn "java: couldn't write $props; skipping user-dir gradle.properties JVM-flag write."; return 0; }
+    added+=("systemProp.$kv")
+  done
+  if (( ${#added[@]} )); then
+    ok "java: set ${added[*]} in $props."
+  else
+    log "java: $props already carries every cloud JVM flag; leaving it as-is."
+  fi
+}
+
+# Undo what earlier versions of cooee_gradle_props_jvm_flags wrote: the cloud
+# flags on a user-dir org.gradle.jvmargs, which replaced every project's own JVM
+# args. A line holding only cloud flags (one an earlier run created) is removed,
+# so each checkout's org.gradle.jvmargs applies again; on a line the user wrote,
+# only the flags exactly as this run would write them are taken off, and the
+# user's own arguments stay (their line is their choice).
+cooee_gradle_props_retire_jvmargs() {  # <props file>
+  local props="$1"
+  [[ -f "$props" ]] || return 0
+  local line
+  # `|| true`: no match is the common case, and this runs under errexit + pipefail.
+  line=$(grep -E '^[[:space:]]*org\.gradle\.jvmargs[[:space:]]*=' "$props" | head -1) || true
+  [[ -n "$line" ]] || return 0
+
+  local -a ours=() kept=()
+  local flag token
+  for flag in $COOEE_JVM_FLAGS; do ours+=("$flag"); done
+  # The keys the cloud fixes manage: a stale value (a proxy port from an earlier
+  # session) on a line of nothing but these is still ours.
+  local keys=" "
+  for flag in "${ours[@]}"; do [[ "$flag" == -D*=* ]] && keys+="${flag%%=*} "; done
+
+  local only_ours=1 removed=0 mine
+  for token in ${line#*=}; do
+    mine=0
+    for flag in "${ours[@]}"; do [[ "$token" == "$flag" ]] && { mine=1; break; }; done
+    if (( mine )); then
+      removed=1
+    else
+      kept+=("$token")
+      [[ "$token" == -D*=* && "$keys" == *" ${token%%=*} "* ]] || only_ours=0
+    fi
+  done
+  # The user's own line, with none of this run's flags on it: theirs, untouched.
+  (( only_ours || removed )) || return 0
+
+  local tmp; tmp=$(mktemp "${TMPDIR:-/tmp}/cooee-gradle-props.XXXXXX") || {
+    warn "java: couldn't stage a gradle.properties edit; leaving org.gradle.jvmargs in $props."; return 0; }
+  if (( only_ours )); then
+    { grep -vE '^[[:space:]]*org\.gradle\.jvmargs[[:space:]]*=' "$props" || true; } > "$tmp"
+  else
+    local replacement="org.gradle.jvmargs=${kept[*]}"
+    awk -v repl="$replacement" '
+      !done && /^[[:space:]]*org\.gradle\.jvmargs[[:space:]]*=/ { print repl; done = 1; next }
+      { print }' "$props" > "$tmp"
+  fi
+  if mv -f "$tmp" "$props"; then
+    if (( only_ours )); then
+      ok "java: removed the cloud org.gradle.jvmargs line from $props (each project's own JVM args apply again)."
+    else
+      ok "java: took the cloud flags off your org.gradle.jvmargs in $props (they are systemProp lines now)."
+    fi
+  else
+    warn "java: couldn't update $props; leaving org.gradle.jvmargs as it is."; rm -f "$tmp"
+  fi
+}
+
+# Cloud fix: stop idle Gradle daemons after 15 minutes instead of Gradle's 3
+# hours. An agent box works across several checkouts, and each Gradle version
+# and each JVM-args shape starts a daemon of its own (plus a Kotlin daemon), so
+# idle daemons from a repository the agent has moved on from hold gigabytes
+# until the box runs out of memory. Only in an agent sandbox (a detected
+# provider) by default; COOEE_GRADLE_DAEMON_IDLE_MS sets the timeout anywhere,
+# and 0 turns this off. A value already in gradle.properties wins.
+cooee_gradle_daemon_idletimeout() {
+  if [[ "${COOEE_NO_GRADLE_PROPS:-0}" == 1 ]]; then
+    log "java: skipping the Gradle daemon idle timeout (COOEE_NO_GRADLE_PROPS=1)."
     return 0
   fi
-
-  # Extend the existing line in place so the user's other JVM args (heap, GC, …)
-  # are preserved.
-  local tmp; tmp=$(mktemp "${TMPDIR:-/tmp}/cooee-gradle-props.XXXXXX") || {
-    warn "java: couldn't stage a gradle.properties edit; leaving $props unchanged."; return 0; }
-  if sed -E "s|^([[:space:]]*org\.gradle\.jvmargs[[:space:]]*=.*)$|\1 ${add[*]}|" \
-       "$props" > "$tmp" && mv -f "$tmp" "$props"; then
-    ok "java: appended ${add[*]} to org.gradle.jvmargs in $props."
-  else
-    warn "java: couldn't update $props; leaving it unchanged."; rm -f "$tmp"
+  local ms="${COOEE_GRADLE_DAEMON_IDLE_MS:-}"
+  if [[ -z "$ms" ]]; then
+    [[ "${COOEE_PROVIDER:-unknown}" != unknown ]] || {
+      log "java: not in an agent sandbox; leaving Gradle's daemon idle timeout at its default."; return 0; }
+    ms=900000
   fi
+  [[ "$ms" == 0 ]] && { log "java: Gradle daemon idle timeout left alone (COOEE_GRADLE_DAEMON_IDLE_MS=0)."; return 0; }
+  [[ "$ms" =~ ^[0-9]+$ ]] || { warn "java: COOEE_GRADLE_DAEMON_IDLE_MS=$ms is not a number of milliseconds; ignoring it."; return 0; }
+
+  local guh="${GRADLE_USER_HOME:-$HOME/.gradle}"
+  local props="$guh/gradle.properties"
+  mkdir -p "$guh" 2>/dev/null || { warn "java: can't create $guh; leaving the daemon idle timeout alone."; return 0; }
+  if [[ -f "$props" ]] && grep -qE '^[[:space:]]*org\.gradle\.daemon\.idletimeout[[:space:]]*=' "$props"; then
+    log "java: $props already sets org.gradle.daemon.idletimeout; leaving it as-is."
+    return 0
+  fi
+  cooee_props_end_line "$props"
+  if printf 'org.gradle.daemon.idletimeout=%s\n' "$ms" >> "$props"; then
+    ok "java: set org.gradle.daemon.idletimeout=$ms in $props (idle daemons stop after $((ms / 60000)) min)."
+  else
+    warn "java: couldn't write $props; leaving the daemon idle timeout alone."
+  fi
+}
+
+# A properties file that doesn't end in a newline would have the next appended
+# line glued onto its last value (`org.gradle.jvmargs=-Xmx4gsystemProp.…`, which
+# stops the daemon starting). End it with one before appending.
+cooee_props_end_line() {  # <props file>
+  [[ -s "$1" && -n "$(tail -c 1 "$1")" ]] || return 0
+  printf '\n' >> "$1" || true
+}
+
+# Fast-path companion to the two above: a box the SessionStart hook re-runs takes
+# the fast path and never reaches module_java, so a box provisioned by an earlier
+# version would keep the user-dir org.gradle.jvmargs that overrides every
+# project's heap. Works out the cloud flags without side effects (the truststore
+# an earlier run made, this session's proxy, UTF-8), then pins them and the idle
+# timeout exactly as a full run does.
+cooee_gradle_props_fastpath() {
+  local -a flags=()
+  [[ -f "$HOME/.config/coo-ee/cacerts" ]] && flags+=("-Djavax.net.ssl.trustStore=$HOME/.config/coo-ee/cacerts")
+  local proxy
+  proxy="$(cooee_jvm_proxy_flags)" && [[ -n "$proxy" ]] && flags+=("$proxy")
+  flags+=("-Dfile.encoding=UTF-8")
+  COOEE_JVM_FLAGS="${flags[*]}" cooee_gradle_props_jvm_flags
+  cooee_gradle_daemon_idletimeout
 }
 
 # Cloud fix: Maven Central answers HTTP 429 to cloud sessions. They leave through a
@@ -517,6 +631,7 @@ cooee_gradle_props_network_retry() {  # <props file>
   local -a added=()
   mkdir -p "$(dirname "$props")" 2>/dev/null || {
     warn "java: can't create $(dirname "$props"); leaving Gradle's network retries at their defaults."; return 0; }
+  cooee_props_end_line "$props"
   for kv in \
     "systemProp.org.gradle.internal.network.retry.max.attempts=${COOEE_GRADLE_RETRY_ATTEMPTS:-6}" \
     "systemProp.org.gradle.internal.network.retry.initial.backOff=${COOEE_GRADLE_RETRY_BACKOFF_MS:-2000}"; do

@@ -69,6 +69,12 @@ main() {
     if declare -F cooee_build_brief_setup >/dev/null; then
       cooee_build_brief_setup
     fi
+    # (java: the cloud JVM flags as systemProp lines and the daemon idle timeout,
+    # retiring the user-dir org.gradle.jvmargs an earlier version wrote, which
+    # overrode every project's heap.)
+    if declare -F cooee_gradle_props_fastpath >/dev/null; then
+      cooee_gradle_props_fastpath
+    fi
     # (postgres: no server process survives a fresh container, and the stamp
     # only proves pg_ctl is installed — start the dev cluster every session.)
     if declare -F cooee_postgres_start >/dev/null; then
