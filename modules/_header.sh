@@ -167,7 +167,7 @@ add_env() {  # add_env KEY VALUE — export now and persist for later shells
 # $COOEE_PROFILE (`export KEY=%q`, properly quoted), so a shell that sources the
 # profile gets them. What replaces the harness path for Gradle — the consumer
 # that actually needs these flags — is $GRADLE_USER_HOME/gradle.properties; see
-# cooee_gradle_props_jvmargs.
+# cooee_gradle_props_jvm_flags.
 COOEE_ENV_SHELL_ONLY="${COOEE_ENV_SHELL_ONLY:-JAVA_TOOL_OPTIONS}"
 
 cooee_env_is_shell_only() {  # <key>
@@ -197,10 +197,11 @@ cooee_restore_java_tool_options() {
 }
 
 # Every JVM flag the cloud fixes added this run, so the java module can also pin
-# them through Gradle's own channel (org.gradle.jvmargs in the user-dir
-# gradle.properties). That file is read by the Gradle client, its daemon, and
-# every forked worker, needs no environment inheritance, and — unlike a harness
-# env file — is not parsed as shell, so spaces in the value are simply fine.
+# them through Gradle's own channel (systemProp lines in the user-dir
+# gradle.properties). That file is read by the Gradle client and its daemon,
+# needs no environment inheritance, and — unlike a harness env file — is not
+# parsed as shell, so spaces and pipes in a value are simply fine. Every flag
+# must be a -D system property: that is all the channel can carry.
 COOEE_JVM_FLAGS=""
 
 # Append <flags> to JAVA_TOOL_OPTIONS (for this run and the persisted profile)

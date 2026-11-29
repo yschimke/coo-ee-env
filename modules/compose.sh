@@ -264,7 +264,7 @@ EOF
 #
 # Only ever removes a value of OURS (one under $COOEE_JDK_GL_DIR). A path someone
 # else pinned is their deliberate choice and is left exactly as it is — the same
-# merge-safety contract as cooee_gradle_props_jvmargs. Opt out with
+# merge-safety contract as cooee_gradle_props_jvm_flags. Opt out with
 # COOEE_NO_GRADLE_PROPS=1.
 cooee_gradle_props_unpin_java_home() {
   [[ "${COOEE_NO_GRADLE_PROPS:-0}" == 1 ]] && {
