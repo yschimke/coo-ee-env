@@ -299,10 +299,18 @@ cooee_gradle_props_jvm_flags() {
   # ours (a user pinning their own proxy names another host).
   local record="$guh/.coo-ee-gradle-props" had_record=0
   [[ -f "$record" ]] && had_record=1
-  local flag new_host="" old_host=""
-  for flag in $COOEE_JVM_FLAGS; do [[ "$flag" == -Dhttp.proxyHost=* ]] && new_host="${flag#*=}"; done
-  if (( ! had_record )) && [[ -n "$new_host" && -f "$props" ]]; then
-    old_host=$(sed -nE 's/^[[:space:]]*systemProp\.https?\.proxyHost[[:space:]]*=[[:space:]]*//p' "$props" | head -1) || true
+  # Per protocol: the http.* lines (nonProxyHosts included) go by the http
+  # proxyHost, the https.* lines by the https one.
+  local flag new_http="" new_https="" old_http="" old_https=""
+  for flag in $COOEE_JVM_FLAGS; do
+    case "$flag" in
+      -Dhttp.proxyHost=*) new_http="${flag#*=}" ;;
+      -Dhttps.proxyHost=*) new_https="${flag#*=}" ;;
+    esac
+  done
+  if (( ! had_record )) && [[ -f "$props" ]]; then
+    old_http=$(sed -nE 's/^[[:space:]]*systemProp\.http\.proxyHost[[:space:]]*=[[:space:]]*//p' "$props" | head -1) || true
+    old_https=$(sed -nE 's/^[[:space:]]*systemProp\.https\.proxyHost[[:space:]]*=[[:space:]]*//p' "$props" | head -1) || true
   fi
 
   local -a added=() updated=() owned=()
@@ -322,14 +330,21 @@ cooee_gradle_props_jvm_flags() {
       added+=("$line"); owned+=("$line")
       continue
     fi
-    if [[ "$existing" == "$line" ]]; then owned+=("$line"); continue; fi
+    # Ours only if an earlier run recorded it, or (on a box from before the
+    # record) it is a proxy line naming this session's proxy host for its
+    # protocol. A user's line that merely matches today's value stays theirs.
     mine=0
     if (( had_record )); then
       grep -qxF -- "$existing" "$record" && mine=1
-    elif [[ " $COOEE_SESSION_JVM_PROPS " == *" $key "* && -n "$old_host" && "$old_host" == "$new_host" ]]; then
-      mine=1
+    elif [[ " $COOEE_SESSION_JVM_PROPS " == *" $key "* ]]; then
+      if [[ "$key" == https.* ]]; then
+        [[ -n "$old_https" && "$old_https" == "$new_https" ]] && mine=1
+      else
+        [[ -n "$old_http" && "$old_http" == "$new_http" ]] && mine=1
+      fi
     fi
     (( mine )) || continue
+    if [[ "$existing" == "$line" ]]; then owned+=("$line"); continue; fi
     if cooee_props_replace_line "$props" "systemProp.$key" "$line"; then
       updated+=("$line"); owned+=("$line")
     else
