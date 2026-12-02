@@ -267,7 +267,13 @@ module_java() {
 # ./gradlew that never saw this shell.
 #
 # Merge-safe and idempotent: a property the user already set, as a systemProp
-# line or as a -D flag on their own org.gradle.jvmargs, always wins.
+# line or as a -D flag on their own org.gradle.jvmargs, always wins. A line this
+# function wrote itself is refreshed instead: the sandbox proxy takes a new port
+# whenever the box is provisioned again, and a proxyPort kept from an earlier
+# session points Gradle at a port nothing listens on (the daemon reads these
+# lines, so the live JAVA_TOOL_OPTIONS cannot outvote them). What it wrote is
+# recorded, line for line, in $GRADLE_USER_HOME/.coo-ee-gradle-props; a line
+# there that the user has since edited no longer matches, and is theirs.
 # Opt out entirely with COOEE_NO_GRADLE_PROPS=1.
 cooee_gradle_props_jvm_flags() {
   if [[ "${COOEE_NO_GRADLE_PROPS:-0}" == 1 ]]; then
@@ -288,25 +294,92 @@ cooee_gradle_props_jvm_flags() {
   local jvmargs=""
   [[ -f "$props" ]] && { jvmargs=$(grep -E '^[[:space:]]*org\.gradle\.jvmargs[[:space:]]*=' "$props" | head -1) || true; }
 
-  local -a added=()
-  local flag kv key
+  # The lines an earlier run wrote. A box provisioned before this record existed
+  # has none: there, a proxy line naming this session's proxy host is taken to be
+  # ours (a user pinning their own proxy names another host).
+  local record="$guh/.coo-ee-gradle-props" had_record=0
+  [[ -f "$record" ]] && had_record=1
+  # Per protocol: the http.* lines (nonProxyHosts included) go by the http
+  # proxyHost, the https.* lines by the https one.
+  local flag new_http="" new_https="" old_http="" old_https=""
+  for flag in $COOEE_JVM_FLAGS; do
+    case "$flag" in
+      -Dhttp.proxyHost=*) new_http="${flag#*=}" ;;
+      -Dhttps.proxyHost=*) new_https="${flag#*=}" ;;
+    esac
+  done
+  if (( ! had_record )) && [[ -f "$props" ]]; then
+    old_http=$(sed -nE 's/^[[:space:]]*systemProp\.http\.proxyHost[[:space:]]*=[[:space:]]*//p' "$props" | head -1) || true
+    old_https=$(sed -nE 's/^[[:space:]]*systemProp\.https\.proxyHost[[:space:]]*=[[:space:]]*//p' "$props" | head -1) || true
+  fi
+
+  local -a added=() updated=() owned=()
+  local kv key line existing mine
   for flag in $COOEE_JVM_FLAGS; do
     if [[ "$flag" != -D*=* ]]; then
       warn "java: $flag is not a system property; not pinning it in $props."
       continue
     fi
-    kv="${flag#-D}"; key="${kv%%=*}"
+    kv="${flag#-D}"; key="${kv%%=*}"; line="systemProp.$kv"
     [[ "$jvmargs" == *"-D$key="* ]] && continue
-    [[ -f "$props" ]] && grep -qE "^[[:space:]]*systemProp\.${key//./\\.}[[:space:]]*=" "$props" && continue
-    printf 'systemProp.%s\n' "$kv" >> "$props" || {
-      warn "java: couldn't write $props; skipping user-dir gradle.properties JVM-flag write."; return 0; }
-    added+=("systemProp.$kv")
+    existing=""
+    [[ -f "$props" ]] && { existing=$(grep -E "^[[:space:]]*systemProp\.${key//./\\.}[[:space:]]*=" "$props" | head -1) || true; }
+    if [[ -z "$existing" ]]; then
+      printf '%s\n' "$line" >> "$props" || {
+        warn "java: couldn't write $props; skipping user-dir gradle.properties JVM-flag write."; return 0; }
+      added+=("$line"); owned+=("$line")
+      continue
+    fi
+    # Ours only if an earlier run recorded it, or (on a box from before the
+    # record) it is a proxy line naming this session's proxy host for its
+    # protocol. A user's line that merely matches today's value stays theirs.
+    mine=0
+    if (( had_record )); then
+      grep -qxF -- "$existing" "$record" && mine=1
+    elif [[ " $COOEE_SESSION_JVM_PROPS " == *" $key "* ]]; then
+      if [[ "$key" == https.* ]]; then
+        [[ -n "$old_https" && "$old_https" == "$new_https" ]] && mine=1
+      else
+        [[ -n "$old_http" && "$old_http" == "$new_http" ]] && mine=1
+      fi
+    fi
+    (( mine )) || continue
+    if [[ "$existing" == "$line" ]]; then owned+=("$line"); continue; fi
+    if cooee_props_replace_line "$props" "systemProp.$key" "$line"; then
+      updated+=("$line"); owned+=("$line")
+    else
+      warn "java: couldn't update $props; leaving $existing."
+    fi
   done
-  if (( ${#added[@]} )); then
-    ok "java: set ${added[*]} in $props."
+  if (( ${#owned[@]} )); then
+    printf '%s\n' "${owned[@]}" > "$record" 2>/dev/null || warn "java: couldn't write $record."
   else
-    log "java: $props already carries every cloud JVM flag; leaving it as-is."
+    rm -f "$record"
   fi
+  (( ${#added[@]} )) && ok "java: set ${added[*]} in $props."
+  (( ${#updated[@]} )) && ok "java: refreshed ${updated[*]} in $props (an earlier session's value)."
+  (( ${#added[@]} + ${#updated[@]} )) || log "java: $props already carries every cloud JVM flag; leaving it as-is."
+  return 0
+}
+
+# The flags that describe this session's sandbox proxy, not a choice: an
+# earlier session's value for one of these is stale, never a preference.
+COOEE_SESSION_JVM_PROPS="http.proxyHost http.proxyPort https.proxyHost https.proxyPort http.nonProxyHosts"
+
+# Replace the first <key>=… line of a properties file with <line>, in place
+# (keeping the file's mode). The key is matched literally: values carry `|` and `*`.
+cooee_props_replace_line() {  # <props file> <key> <line>
+  local tmp; tmp=$(mktemp "${TMPDIR:-/tmp}/cooee-gradle-props.XXXXXX") || return 1
+  if KEY="$2" LINE="$3" awk '
+      BEGIN { k = ENVIRON["KEY"] }
+      !done {
+        s = $0; sub(/^[[:space:]]+/, "", s)
+        if (index(s, k) == 1 && substr(s, length(k) + 1) ~ /^[[:space:]]*=/) { print ENVIRON["LINE"]; done = 1; next }
+      }
+      { print }' "$1" > "$tmp" && cat "$tmp" > "$1"; then
+    rm -f "$tmp"; return 0
+  fi
+  rm -f "$tmp"; return 1
 }
 
 # Undo what earlier versions of cooee_gradle_props_jvm_flags wrote: the cloud

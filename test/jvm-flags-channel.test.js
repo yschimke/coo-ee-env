@@ -222,6 +222,77 @@ test("re-running adds nothing once every flag is present", () => {
   assert.equal(run(twice), "systemProp.file.encoding=UTF-8\nsystemProp.http.proxyHost=p");
 });
 
+test("a proxy port an earlier session wrote is refreshed when the proxy moves", () => {
+  const guh = scratch("guh");
+  fs.writeFileSync(path.join(guh, "gradle.properties"), "org.gradle.caching=true\n");
+  pin(guh, "-Dhttp.proxyHost=127.0.0.1 -Dhttps.proxyHost=127.0.0.1 -Dhttp.proxyPort=46169 -Dhttps.proxyPort=46169 -Dfile.encoding=UTF-8");
+  const out = pin(guh, "-Dhttp.proxyHost=127.0.0.1 -Dhttps.proxyHost=127.0.0.1 -Dhttp.proxyPort=37959 -Dhttps.proxyPort=37959 -Dfile.encoding=UTF-8");
+  // Refreshed in place: same lines, same order, the new port.
+  assert.equal(
+    out,
+    "org.gradle.caching=true\nsystemProp.http.proxyHost=127.0.0.1\nsystemProp.https.proxyHost=127.0.0.1\n" +
+      "systemProp.http.proxyPort=37959\nsystemProp.https.proxyPort=37959\nsystemProp.file.encoding=UTF-8",
+  );
+});
+
+test("a box provisioned before the record existed gets its stale proxy port refreshed", () => {
+  const guh = scratch("guh");
+  fs.writeFileSync(
+    path.join(guh, "gradle.properties"),
+    "systemProp.http.proxyHost=127.0.0.1\nsystemProp.https.proxyHost=127.0.0.1\n" +
+      "systemProp.http.proxyPort=46169\nsystemProp.https.proxyPort=46169\n" +
+      "systemProp.http.nonProxyHosts=localhost|127.0.0.1\n",
+  );
+  const out = pin(
+    guh,
+    "-Dhttp.proxyHost=127.0.0.1 -Dhttps.proxyHost=127.0.0.1 -Dhttp.proxyPort=37959 -Dhttps.proxyPort=37959 -Dhttp.nonProxyHosts=localhost|127.0.0.1|*.svc",
+  );
+  assert.equal(
+    out,
+    "systemProp.http.proxyHost=127.0.0.1\nsystemProp.https.proxyHost=127.0.0.1\n" +
+      "systemProp.http.proxyPort=37959\nsystemProp.https.proxyPort=37959\n" +
+      "systemProp.http.nonProxyHosts=localhost|127.0.0.1|*.svc",
+  );
+});
+
+test("a line we wrote that the user has since edited is theirs", () => {
+  const guh = scratch("guh");
+  const props = path.join(guh, "gradle.properties");
+  pin(guh, "-Dfile.encoding=UTF-8 -Dhttp.proxyHost=p -Dhttp.proxyPort=1111");
+  fs.writeFileSync(props, fs.readFileSync(props, "utf8").replace("proxyPort=1111", "proxyPort=9999"));
+  const out = pin(guh, "-Dfile.encoding=UTF-8 -Dhttp.proxyHost=p -Dhttp.proxyPort=2222");
+  assert.equal(out, "systemProp.file.encoding=UTF-8\nsystemProp.http.proxyHost=p\nsystemProp.http.proxyPort=9999");
+});
+
+test("a user's line that happens to match today's value is not claimed", () => {
+  const guh = scratch("guh");
+  const props = path.join(guh, "gradle.properties");
+  // A record exists (from file.encoding); the user pinned the proxy themselves.
+  pin(guh, "-Dfile.encoding=UTF-8");
+  fs.appendFileSync(props, "systemProp.http.proxyHost=p\nsystemProp.http.proxyPort=1111\n");
+  pin(guh, "-Dfile.encoding=UTF-8 -Dhttp.proxyHost=p -Dhttp.proxyPort=1111");
+  const out = pin(guh, "-Dfile.encoding=UTF-8 -Dhttp.proxyHost=p -Dhttp.proxyPort=2222");
+  assert.equal(out, "systemProp.file.encoding=UTF-8\nsystemProp.http.proxyHost=p\nsystemProp.http.proxyPort=1111");
+});
+
+test("migration checks each protocol's own host: a user's https proxy stays", () => {
+  const guh = scratch("guh");
+  fs.writeFileSync(
+    path.join(guh, "gradle.properties"),
+    "systemProp.http.proxyHost=127.0.0.1\nsystemProp.http.proxyPort=46169\n" +
+      "systemProp.https.proxyHost=corporate.proxy\nsystemProp.https.proxyPort=3128\n",
+  );
+  const out = pin(
+    guh,
+    "-Dhttp.proxyHost=127.0.0.1 -Dhttps.proxyHost=127.0.0.1 -Dhttp.proxyPort=37959 -Dhttps.proxyPort=37959",
+  );
+  assert.equal(
+    out,
+    "systemProp.http.proxyHost=127.0.0.1\nsystemProp.http.proxyPort=37959\n" +
+      "systemProp.https.proxyHost=corporate.proxy\nsystemProp.https.proxyPort=3128",
+  );
+});
+
 function idle(guh, extra) {
   return run(`
     GRADLE_USER_HOME="${guh}"
