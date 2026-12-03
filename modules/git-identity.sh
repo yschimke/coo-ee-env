@@ -64,6 +64,9 @@ cooee_git_identity_drop_agent_signing() {
   [[ "$(git config --global --type=bool commit.gpgsign 2>/dev/null)" == true ]] || return 0
   [[ "$(git config --global user.email 2>/dev/null)" == noreply@anthropic.com ]] && return 0
   local prog key
+  # Only the harness's SSH signing: with any other active format a leftover
+  # gpg.ssh.program is inert and the signing is the user's own.
+  [[ "$(git config --global gpg.format 2>/dev/null || true)" == ssh ]] || return 0
   prog="$(git config --global gpg.ssh.program 2>/dev/null || true)"
   key="$(git config --global user.signingkey 2>/dev/null || true)"
   [[ "$prog" == */code-sign || "$key" == *commit_signing_key* ]] || return 0

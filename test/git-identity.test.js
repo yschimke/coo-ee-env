@@ -132,3 +132,11 @@ test("leaves signing with the user's own key alone", () => {
   assert.equal(r.cfg("commit.gpgsign"), "true");
   assert.doesNotMatch(r.said, /signing/);
 });
+
+test("leaves OpenPGP signing alone even beside a leftover harness SSH program", () => {
+  const home = agentHome(
+    "\tsigningkey = ABCDEF0123456789\n[gpg]\n\tformat = openpgp\n\tprogram = /usr/bin/gpg\n" +
+    "[gpg \"ssh\"]\n\tprogram = /tmp/code-sign\n[commit]\n\tgpgsign = true\n");
+  const r = run(home, { COOEE_GIT_NAME: "Ada Lovelace", COOEE_GIT_EMAIL: "ada@example.com" });
+  assert.equal(r.cfg("commit.gpgsign"), "true");
+});
