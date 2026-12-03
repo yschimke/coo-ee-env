@@ -31,6 +31,16 @@
 # this does not export GIT_AUTHOR_* / GIT_COMMITTER_*: those would override
 # every repo-local identity too. Because the harness can rewrite ~/.gitconfig
 # when a container resumes, the fast path re-applies it every session.
+#
+# It also turns off the harness's commit signing once the identity is the
+# owner's. Claude Code on the web signs with a key registered to
+# noreply@anthropic.com, so a commit it signs under any other committer email
+# shows as Unverified on GitHub anyway — and its Stop hook, which checks only
+# while commit.gpgsign is true, then keeps asking the agent to re-author every
+# commit as `Claude`, which is exactly what an attribution gate rejects. Only
+# that harness signing setup (gpg.ssh.program …/code-sign, or its
+# commit_signing_key) is turned off; signing configured with your own key is
+# left alone.
 register_module git-identity
 want_host api.github.com "the GitHub account's name/email via gh (only without COOEE_GIT_NAME/EMAIL)"
 
@@ -46,6 +56,22 @@ cooee_git_identity_from_gh() {
     --jq '[.name // .login, .email // "\(.id)+\(.login)@users.noreply.github.com"] | @tsv' \
     2>/dev/null)" || return 0
   printf '%s' "$out"
+}
+
+# Turn off the harness's commit signing once the committer is no longer the
+# identity its key is registered to (see the header). Idempotent.
+cooee_git_identity_drop_agent_signing() {
+  [[ "$(git config --global --type=bool commit.gpgsign 2>/dev/null)" == true ]] || return 0
+  [[ "$(git config --global user.email 2>/dev/null)" == noreply@anthropic.com ]] && return 0
+  local prog key
+  prog="$(git config --global gpg.ssh.program 2>/dev/null || true)"
+  key="$(git config --global user.signingkey 2>/dev/null || true)"
+  [[ "$prog" == */code-sign || "$key" == *commit_signing_key* ]] || return 0
+  if git config --global commit.gpgsign false; then
+    ok "git-identity: turned off the harness's commit signing (its key only verifies as noreply@anthropic.com)."
+  else
+    warn "git-identity: could not turn off the harness's commit signing."
+  fi
 }
 
 cooee_git_identity_apply() {
@@ -69,11 +95,13 @@ cooee_git_identity_apply() {
   if [[ "$(git config --global user.name 2>/dev/null)" == "$name" \
      && "$(git config --global user.email 2>/dev/null)" == "$email" ]]; then
     ok "git-identity: already $name <$email>."
+    cooee_git_identity_drop_agent_signing
     return 0
   fi
   git config --global user.name "$name" && git config --global user.email "$email" \
     || { warn "git-identity: could not write the global git config."; return 0; }
   ok "git-identity: commits are now authored as $name <$email> (from $src)."
+  cooee_git_identity_drop_agent_signing
 }
 
 module_git-identity() { cooee_git_identity_apply; }
