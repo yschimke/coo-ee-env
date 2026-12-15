@@ -75,7 +75,9 @@ treats an already-present package as success — so a partial/cold box is
 | `ruby`    | Ruby + RubyGems + the project's gems (`bundle install`); the version from `ruby[3.4]`, else the project's `.ruby-version` / `.tool-versions` / Gemfile `ruby`, else 3 — adopting a matching Ruby on PATH or in the image's rbenv before installing from Nix; apt-installs headers for native gems (`pg` → `libpq-dev`, `mysql2`, `psych`) — see [Ruby](#ruby-what-ruby-installs) | `cache.nixos.org` (only without a matching Ruby), `rubygems.org`, `index.rubygems.org` | Codex: `CODEX_ENV_RUBY_VERSION` |
 | `postgres` | A **running** local PostgreSQL dev server: adopts the box's server binaries (Debian's `/usr/lib/postgresql/<major>/bin`, off PATH) or installs from Nix; owns a trust-auth cluster on localhost with superuser roles for you and `postgres`; restarted every session; exports `PGHOST`/`PGPORT`; `postgres[16]` picks the major — see [PostgreSQL](#postgresql-what-postgres-runs) | `cache.nixos.org` (only when the box has no PostgreSQL) | `COOEE_PG_PORT`, `COOEE_PG_BASE` |
 | `swift`   | The official swift.org toolchain (`swift`, `swiftc`, SwiftPM, `swift-format`, `sourcekit-lsp`) via [swiftly](https://github.com/swiftlang/swiftly), plus the distro packages it links against; the version comes from `swift[6.3]`, else the project's `.swift-version`, else the latest release. `swift[nix]` installs nixpkgs' much older Swift 5.10.1 instead (build/run only, see [Swift](#swift-what-swift-installs)) | `www.swift.org`, `download.swift.org` (`cache.nixos.org` for `swift[nix]`); builds: `github.com` | Codex: `CODEX_ENV_SWIFT_VERSION` |
-| `compose` | Jetpack Compose `@Preview` rendering: installs the `compose-preview` and `compose-ui-builder` agent skills (render previews to PNG with no emulator; author and export UI Builder designs) and puts the `compose-preview` CLI on PATH (`$COMPOSE_PREVIEW_HOME`, default `~/.local/share/compose-preview`, so an MCP host can start `compose-preview mcp serve`), pulls in a JDK + the Android SDK, and provisions the native GL libs (`libGL`/`libX11`/`fontconfig`/`libstdc++`) Compose **Desktop** (skiko/Skia) loads at render time, baked into a wrapper JDK (plus a Gradle init script that retunes each fork's `LD_LIBRARY_PATH` per JDK) rather than the session environment; **implies `java`, `android`** | `github.com`, `cache.nixos.org` (git + the GL libs) | `COOEE_COMPOSE_SKILLS` (space-separated) to change the skills; `COOEE_NO_DESKTOP_GL=1` to skip GL; `COOEE_DESKTOP_GL_PACKAGES` to adjust the set; `COOEE_NO_GRADLE_INIT=1` to skip the init script |
+| `compose` | Jetpack Compose `@Preview` rendering: installs the `compose-preview` and `compose-ui-builder` agent skills (render previews to PNG with no emulator; author and export UI Builder designs) and puts the `compose-preview` CLI (and its `compose-render` name) on PATH (`$COMPOSE_PREVIEW_HOME`, default `~/.local/share/compose-preview`, so an MCP host can start `compose-preview mcp serve`), pulls in a JDK + the Android SDK, and provisions the native GL libs (`libGL`/`libX11`/`fontconfig`/`libstdc++`) Compose **Desktop** (skiko/Skia) loads at render time, baked into a wrapper JDK (plus a Gradle init script that retunes each fork's `LD_LIBRARY_PATH` per JDK) rather than the session environment; **implies `java`, `android`, `agent-plugins`, `android-simulator`**, so the Compose agent plugins and the simulator come with it (the plugins' skills then load from the plugins rather than `~/.claude/skills/`) | `github.com`, `cache.nixos.org` (git + the GL libs) | `COOEE_COMPOSE_SKILLS` (space-separated) to change the skills; `COOEE_NO_DESKTOP_GL=1` to skip GL; `COOEE_DESKTOP_GL_PACKAGES` to adjust the set; `COOEE_NO_GRADLE_INIT=1` to skip the init script; `COOEE_AGENT_PLUGINS=none` to keep the plugins out |
+| `agent-plugins` | The Compose agent plugins from [compose-agent-plugins](https://github.com/yschimke/compose-agent-plugins): `compose-render` (render your previews), `android-simulator` (run whole apps, no emulator) and `compose-ui-builder` (the hosted catalogs and UI Builder) by default; `agent-plugins[compose-render,android-simulator]` picks. Claude Code gets them through `claude plugin marketplace add` + `claude plugin install … --scope user` (or, with no `claude` CLI, `extraKnownMarketplaces` + `enabledPlugins` in `~/.claude/settings.json`, which Claude Code installs at startup); Codex, when present, through `codex plugin add`. The plugins bring their MCP servers and skills, not the CLIs those servers run — see [Agent plugins](#agent-plugins) | `github.com`; `preview.coo.ee` advisory (`compose-ui-builder`'s hosted server) | `COOEE_AGENT_PLUGINS` (space-separated, `none`), `COOEE_AGENT_PLUGINS_MARKETPLACE` |
+| `android-simulator` | The [`android-simulator`](https://github.com/yschimke/android-simulator) CLI from its release tarball, through the repo's own installer, under `~/.local/share/android-simulator` with `~/.local/bin` on PATH — `android-simulator mcp serve` is the MCP server the `android-simulator` plugin starts; points `COMPOSE_PREVIEW_SIMULATOR_JAVA` at a JDK 21 (the simulator needs 21, the CLI runs on 17); `android-simulator[1.6.0]` pins a release; **implies `java`, `android`** (the SDK platform it reads `android.jar` from) | `github.com`, `raw.githubusercontent.com`, `release-assets.githubusercontent.com`; `maven-central.storage-download.googleapis.com` / `repo1.maven.org` advisory (Robolectric's `android-all` jar on first launch) | `COMPOSE_PREVIEW_SIMULATOR_JAVA` to choose the JDK |
 | `dotfiles` | A config repo cloned and applied to `$HOME`; `dotfiles[owner/repo]` (optionally `@ref`) — **required**, there is no default repo. Applies by linking the top-level dotfiles (backing up anything it would clobber to `*.cooee.bak`), or via GNU Stow when that's already installed and the repo is a package tree. A repo-provided `install.sh` is **not** run unless `COOEE_DOTFILES_RUN_INSTALL=1` | `github.com` (`cache.nixos.org` if `git` is absent) | `COOEE_DOTFILES_RUN_INSTALL=1` to allow the repo's installer |
 | `git-identity` | Nothing installed: sets the global git `user.name`/`user.email` to the account owner, so a cloud sandbox stops committing as the harness's agent identity (Claude Code on the web writes `Claude <noreply@anthropic.com>` to `~/.gitconfig`). The identity is `COOEE_GIT_NAME`/`COOEE_GIT_EMAIL` when set, else the GitHub account `gh` is authenticated as (its public email, else its `<id>+<login>@users.noreply.github.com` address); unresolved, the config is left alone with a warning. Once the identity is the owner's it also turns off the harness's commit signing (its key only verifies as `noreply@anthropic.com`, and its Stop hook otherwise keeps asking to re-author commits as `Claude`); signing with your own key is untouched. Global config only, so a repo's own `user.*` still wins; re-applied on the fast path every session | `api.github.com` (only for the `gh` default) | `COOEE_GIT_NAME`, `COOEE_GIT_EMAIL` |
 | `skills`  | Agent skills, linked into `~/.claude/skills/` and, when Codex or Gemini is on the box, `~/.agents/skills/` (see [Agent homes](#agent-homes)); `skills[owner/repo]` links every skill in a repo, `skills[owner/repo/<skill>]` links just one | `github.com` (`cache.nixos.org` if `git` is absent) | — |
@@ -205,6 +207,10 @@ default pair), so one word sets up a Compose preview workflow:
 ```bash
 curl -fsSL https://env.coo.ee/compose | bash
 ```
+
+It also implies `agent-plugins` and `android-simulator`, so a cloud environment
+set up with `compose` gets the Compose agent plugins and the simulator CLI too —
+see [Agent plugins](#agent-plugins).
 
 It also provisions the native libraries Compose **Desktop** rendering pulls in.
 Desktop previews render through Skia (skiko), whose native library declares
@@ -730,6 +736,43 @@ The SessionStart hook and the permission allowlist under
 [Auto-activation](#auto-activation) stay Claude Code only: Codex cloud runs its
 setup script once per container and reads the persisted env from `~/.bashrc`,
 and neither Codex nor Gemini takes a Claude-style allowlist.
+
+## Agent plugins
+
+`agent-plugins` installs plugins from the
+[compose-agent-plugins](https://github.com/yschimke/compose-agent-plugins)
+marketplace into the agent, rather than linking bare skills: by default
+`compose-render`, `android-simulator` and `compose-ui-builder`, the targeted
+plugins that marketplace recommends for Claude Code and Codex.
+
+- **Claude Code.** With the `claude` CLI on PATH (it is in Claude Code's cloud
+  image), `claude plugin marketplace add yschimke/compose-agent-plugins` then
+  `claude plugin install <plugin>@compose-agent-plugins --scope user` for each
+  plugin not already installed. That enables it in `~/.claude/settings.json`
+  and fills the plugin cache, so the session that starts after the environment's
+  setup script loads the plugins and their MCP servers. Without the CLI the same
+  `extraKnownMarketplaces` and `enabledPlugins` entries are merged into the
+  settings for Claude Code to install when it starts. A box that already has the
+  combined `compose-preview@compose-agent-plugins` enabled keeps it, and the
+  targeted plugins that would duplicate it are skipped.
+- **Codex**, when it is on the box (see [Agent homes](#agent-homes)):
+  `codex plugin marketplace add` and `codex plugin add`.
+- **Antigravity, Cursor, OpenCode** install plugins through their own scripts
+  in compose-agent-plugins; this module does not drive them.
+
+A plugin ships its MCP server's configuration, not the command the server runs:
+`compose-render` starts `compose-render mcp serve`, which the `compose` module
+puts on PATH, and `android-simulator` starts `android-simulator mcp serve`, from
+the `android-simulator` module. `compose` implies both modules, so
+`env.coo.ee/compose` is the whole setup. With the plugins installed, the
+`compose-preview` and `compose-ui-builder` skills load from them, and the links
+an earlier run made in `~/.claude/skills/` are removed (see
+[Agent homes](#agent-homes)). `COOEE_AGENT_PLUGINS=none` keeps the plugins out
+and the skills linked as before.
+
+A plugin installed from the SessionStart hook loads from the next session on;
+in a cloud environment the setup script runs before Claude Code starts, so the
+first session already has them.
 
 ## devenv.sh backend
 

@@ -90,6 +90,11 @@ main() {
     if declare -F cooee_git_identity_apply >/dev/null; then
       cooee_git_identity_apply
     fi
+    # (android-simulator: the simulator's Java 21, which the java module may
+    # have provisioned only after the CLI was first installed.)
+    if declare -F cooee_android_simulator_java >/dev/null; then
+      cooee_android_simulator_java
+    fi
     cooee_trust_cas_in_nss     # idempotent: browsers trust the proxy CA (see _header.sh)
     cooee_install_activation   # idempotent: ensure auto-activation is wired up
     log "Re-exported env from ${COOEE_PROFILE} (source it in a fresh shell)."
@@ -171,6 +176,11 @@ main() {
   # needs the JDK the `java` module settled on, and module order isn't fixed.)
   if declare -F cooee_compose_wrap_render_jdk >/dev/null; then
     cooee_compose_wrap_render_jdk
+  fi
+  # (android-simulator: point the simulator at the JDK 21 the java module
+  # installs — java runs after android-simulator in module order.)
+  if declare -F cooee_android_simulator_java >/dev/null; then
+    cooee_android_simulator_java
   fi
   # Not tied to any module: whichever one brought a browser (playwright, or the
   # provider's image), Chromium reads the proxy CA from ~/.pki/nssdb only.
