@@ -36,7 +36,12 @@ COOEE_ANDROID_SIMULATOR_BIN_DIR="${COOEE_ANDROID_SIMULATOR_BIN_DIR:-$HOME/.local
 # one. Called by the footer on both the install and the fast path; an explicit
 # COMPOSE_PREVIEW_SIMULATOR_JAVA is left alone.
 cooee_android_simulator_java() {
-  [[ -n "${COMPOSE_PREVIEW_SIMULATOR_JAVA:-}" && -x "${COMPOSE_PREVIEW_SIMULATOR_JAVA%/}/bin/java" ]] && return 0
+  # An existing choice (explicit, or this box's earlier one) is kept — and
+  # re-persisted, since a full provision starts the profile afresh.
+  if [[ -n "${COMPOSE_PREVIEW_SIMULATOR_JAVA:-}" && -x "${COMPOSE_PREVIEW_SIMULATOR_JAVA%/}/bin/java" ]]; then
+    add_env COMPOSE_PREVIEW_SIMULATOR_JAVA "$COMPOSE_PREVIEW_SIMULATOR_JAVA"
+    return 0
+  fi
   declare -F cooee_jdk_home_any >/dev/null 2>&1 || return 0
   local major home=""
   for major in 21 25 24 23 22; do
