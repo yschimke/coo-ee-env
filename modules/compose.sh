@@ -578,7 +578,10 @@ cooee_compose_mcp_server() {
     return 0
   fi
   warn "compose: could not fetch the compose-preview MCP server (exit $rc); 'compose-preview mcp serve' and the compose-render plugin will fail to start:"
-  printf '%s\n' "$out" | grep -v '^Picked up ' | tail -n 3 | while IFS= read -r line; do warn "  $line"; done
+  # `|| true`: only JVM banners left means grep matches nothing, and under
+  # pipefail that would abort the whole run over a best-effort step.
+  printf '%s\n' "$out" | { grep -v '^Picked up ' || true; } | tail -n 3 \
+    | while IFS= read -r line; do warn "  $line"; done
   if grep -q 'HTTP 403' <<< "$out"; then
     warn "compose: GitHub refused yschimke/compose-preview-mcp. In Claude Code on the web, add that repository to this environment (or the session) so its releases can be downloaded."
   fi

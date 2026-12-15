@@ -33,7 +33,7 @@ function stub(home, error) {
 
 function run(home, binDir, env = {}) {
   const file = path.join(tmp("cooee-mcp-"), "reg.sh");
-  fs.writeFileSync(file, `exec 2>&1\n${BODY}\ncooee_compose_mcp_server\n`);
+  fs.writeFileSync(file, `exec 2>&1\n${BODY}\ncooee_compose_mcp_server\necho AFTER\n`);
   return execFileSync("bash", [file], {
     encoding: "utf8",
     env: { HOME: home, PATH: `${binDir}:/usr/bin:/bin`, ...env },
@@ -68,4 +68,13 @@ test("COOEE_NO_COMPOSE_MCP=1 skips it", () => {
   const s = stub(home);
   run(home, s.dir, { COOEE_NO_COMPOSE_MCP: "1" });
   assert.equal(s.calls(), "");
+});
+
+test("a failure that prints only JVM banners does not abort the run", () => {
+  // Under set -euo pipefail an empty filtered diagnostic must not end the script.
+  const home = tmp("cooee-mcp-home-");
+  const s = stub(home, "Picked up _JAVA_OPTIONS: y");
+  const out = run(home, s.dir);
+  assert.match(out, /could not fetch the compose-preview MCP server/);
+  assert.match(out, /AFTER/);
 });
