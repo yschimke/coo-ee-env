@@ -34,7 +34,12 @@
 # JDK `jvmToolchain(N)` resolved, which on a mixed fleet is not the daemon's.
 # See cooee_compose_desktop_gl, cooee_compose_wrap_render_jdk and
 # cooee_gradle_init_desktop_gl.
-# coo.ee:implies java android
+# The agent plugins and the simulator ride along: `agent-plugins` installs the
+# compose-render, android-simulator and compose-ui-builder plugins into Claude
+# Code (and Codex), and `android-simulator` the CLI that plugin's MCP server
+# runs. COOEE_AGENT_PLUGINS=none keeps the plugins out; the skills are then
+# linked as before.
+# coo.ee:implies java android agent-plugins android-simulator
 register_module compose
 need_host github.com      "git clone of the compose-preview skill repo"
 want_host cache.nixos.org "git + the Compose Desktop native GL libs (libGL/libX11/fontconfig/libstdc++), from the Nix cache"
@@ -523,9 +528,24 @@ cooee_compose_cli() {  # <skill repo clone>
        SKILL_DIR="$home" COMPOSE_PREVIEW_HOME="$home" PREFIX="$HOME/.local" \
        bash "$installer" --cli-only --no-modify-path >&2; then
     ok "compose: compose-preview CLI on PATH ($bin/compose-preview)."
+    cooee_compose_render_link "$bin"
   else
     warn "compose: the compose-preview installer failed; the skill will bootstrap its CLI on first use."
   fi
+  return 0
+}
+
+# `compose-render` — the CLI's name from 2.105.0, and the command the
+# compose-render agent plugin's MCP server runs — beside `compose-preview`.
+# Releases that ship bin/compose-render get a link in <bin> when the installer
+# did not make one; older releases have no such launcher and get none.
+cooee_compose_render_link() {  # <bin dir>
+  local bin="$1" real
+  command -v compose-render >/dev/null 2>&1 && return 0
+  real="$(readlink -f "$bin/compose-preview" 2>/dev/null)" || return 0
+  [[ -x "${real%/*}/compose-render" ]] || return 0
+  ln -sfn "${real%/*}/compose-render" "$bin/compose-render" \
+    && ok "compose: compose-render on PATH ($bin/compose-render)."
   return 0
 }
 

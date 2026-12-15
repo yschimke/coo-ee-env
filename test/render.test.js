@@ -175,20 +175,48 @@ test("playwright implies node and takes a version param", () => {
   assert.ok(render("playwright[0.1.13]").body.includes("set_params playwright '0.1.13'"));
 });
 
-test("compose is a curated target that implies java and android", () => {
+test("compose is a curated target that implies java, android, the agent plugins and the simulator", () => {
   // No emulator — compose-preview renders without one. android also brings the
   // android-cli skill in transitively (compose -> android -> android-cli).
   assert.deepEqual(names("compose"), [
     "base",
+    "agent-plugins",
     "android",
     "android-cli",
+    "android-simulator",
     "compose",
     "java",
   ]);
   const byName = Object.fromEntries(moduleInfo().map((m) => [m.name, m]));
-  assert.deepEqual(byName["compose"].implies.sort(), ["android", "java"]);
+  assert.deepEqual(byName["compose"].implies.sort(), [
+    "agent-plugins",
+    "android",
+    "android-simulator",
+    "java",
+  ]);
   // The target clones the skill repo, so it needs github.com.
   assert.ok(byName["compose"].hosts.need.map((h) => h.host).includes("github.com"));
+});
+
+test("android-simulator implies java and android, and takes a version param", () => {
+  assert.deepEqual(names("android-simulator"), [
+    "base",
+    "android",
+    "android-cli",
+    "android-simulator",
+    "java",
+  ]);
+  assert.ok(
+    render("android-simulator[0.7.0]").body.includes("set_params android-simulator '0.7.0'"),
+  );
+});
+
+test("agent-plugins stands alone and carries its plugin list as params", () => {
+  assert.deepEqual(names("agent-plugins"), ["base", "agent-plugins"]);
+  assert.deepEqual(canon("agent-plugins[compose-ui-builder,android-simulator]"), [
+    "base",
+    "agent-plugins[android-simulator,compose-ui-builder]",
+  ]);
 });
 
 test("compose provisions the Compose Desktop native GL libs into a wrapper JDK", () => {
