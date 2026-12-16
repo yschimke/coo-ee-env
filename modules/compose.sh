@@ -529,6 +529,7 @@ cooee_compose_cli() {  # <skill repo clone>
        bash "$installer" --cli-only --no-modify-path >&2; then
     ok "compose: compose-preview CLI on PATH ($bin/compose-preview)."
     cooee_compose_render_link "$bin"
+    cooee_compose_mcp_server
   else
     warn "compose: the compose-preview installer failed; the skill will bootstrap its CLI on first use."
   fi
@@ -546,6 +547,44 @@ cooee_compose_render_link() {  # <bin dir>
   [[ -x "${real%/*}/compose-render" ]] || return 0
   ln -sfn "${real%/*}/compose-render" "$bin/compose-render" \
     && ok "compose: compose-render on PATH ($bin/compose-render)."
+  return 0
+}
+
+# The MCP server `compose-preview mcp serve` runs (and so the compose-render
+# plugin's compose-preview-mcp) ships apart from the CLI, from
+# yschimke/compose-preview-mcp's releases, and the CLI fetches it on first use.
+# Fetch it here instead: in a cloud sandbox whose GitHub proxy only reaches the
+# repositories attached to the session, that first use 403s and the MCP server
+# dies at startup with no visible reason. Done at setup, a blocked fetch is a
+# warning that names the cause, and a fetched copy keeps working later: the CLI
+# falls back to the newest cached server when it cannot look up the newest
+# release. `serve` with stdin closed fetches, starts and exits at once. Best
+# effort; also run on the fast path until a copy is cached. Opt out with
+# COOEE_NO_COMPOSE_MCP=1.
+cooee_compose_mcp_server() {
+  [[ "${COOEE_NO_COMPOSE_MCP:-0}" == 1 || "${COOEE_NO_COMPOSE_CLI:-0}" == 1 ]] && return 0
+  command -v compose-preview >/dev/null 2>&1 || return 0
+  local cache="${XDG_CACHE_HOME:-$HOME/.cache}/composeai/preview-mcp"
+  if compgen -G "$cache/*/bin/compose-preview-mcp" >/dev/null; then
+    return 0
+  fi
+  log "compose: fetching the compose-preview MCP server (yschimke/compose-preview-mcp)..."
+  local out rc=0
+  local -a limit=()
+  command -v timeout >/dev/null 2>&1 && limit=(timeout 600)
+  out=$(cd "$HOME" && "${limit[@]}" compose-preview mcp serve </dev/null 2>&1) || rc=$?
+  if compgen -G "$cache/*/bin/compose-preview-mcp" >/dev/null; then
+    ok "compose: MCP server cached under ${cache/#$HOME/\~}."
+    return 0
+  fi
+  warn "compose: could not fetch the compose-preview MCP server (exit $rc); 'compose-preview mcp serve' and the compose-render plugin will fail to start:"
+  # `|| true`: only JVM banners left means grep matches nothing, and under
+  # pipefail that would abort the whole run over a best-effort step.
+  printf '%s\n' "$out" | { grep -v '^Picked up ' || true; } | tail -n 3 \
+    | while IFS= read -r line; do warn "  $line"; done
+  if grep -q 'HTTP 403' <<< "$out"; then
+    warn "compose: GitHub refused yschimke/compose-preview-mcp. In Claude Code on the web, add that repository to this environment (or the session) so its releases can be downloaded."
+  fi
   return 0
 }
 

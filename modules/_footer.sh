@@ -90,6 +90,11 @@ main() {
     if declare -F cooee_git_identity_apply >/dev/null; then
       cooee_git_identity_apply
     fi
+    # (compose: the MCP server the CLI runs, until a copy is cached — a session
+    # whose GitHub access was blocked at setup picks it up once it is allowed.)
+    if declare -F cooee_compose_mcp_server >/dev/null; then
+      cooee_compose_mcp_server
+    fi
     # (android-simulator: the simulator's Java 21, which the java module may
     # have provisioned only after the CLI was first installed.)
     if declare -F cooee_android_simulator_java >/dev/null; then
