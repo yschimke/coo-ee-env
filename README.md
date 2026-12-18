@@ -679,7 +679,8 @@ Knobs:
 | `COOEE_NO_GRADLE_INIT=1` | Don't write the Maven mirror init script, nor `$GRADLE_USER_HOME/init.d/cooee-desktop-gl.init.gradle`, the init script that gives the Compose Desktop GL libs to each forked JVM that can load them and withholds them from each one that cannot — see [the `compose` module](#curated-targets). Implied by `COOEE_NO_GRADLE_PROPS=1`. |
 | `COOEE_NO_MAVEN_MIRROR=1` | Don't write `$GRADLE_USER_HOME/init.d/cooee-maven-mirror.init.gradle`, which resolves from Google's Maven Central mirror ahead of Central (and retires one an earlier run wrote) — see [Maven Central rate limits](#maven-central-rate-limits-http-429). The network-retry settings still apply. Also skipped by `COOEE_NO_GRADLE_INIT=1`. |
 | `COOEE_MAVEN_MIRROR_URL` | The Central mirror the init script puts first (default `https://maven-central.storage-download.googleapis.com/maven2/`). |
-| `COO_MAVEN_URL`, `COO_MAVEN_USER`, `COO_MAVEN_TOKEN` | A private Maven cache. With all three set when Gradle runs, the init script resolves Central, Google Maven and the plugin portal through it — see [A private Maven cache](#a-private-maven-cache). |
+| `COO_MAVEN_URL`, `COO_MAVEN_USER`, `COO_MAVEN_TOKEN` | A private Maven cache. With all three set when Gradle runs, the init script resolves Central, Google Maven and the plugin portal through it; `COO_MAVEN_URL` alone puts the cache's token-free `<base>/cached` view in front of them — see [A private Maven cache](#a-private-maven-cache). |
+| `COO_MAVEN_CACHED=false` | Leave out the cache's token-free `<base>/cached` view — see [Its token-free view](#its-token-free-view-basecached). |
 | `COOEE_MAVEN_CACHE_BYPASS` | `group:module` entries, comma-separated, that skip the private Maven cache and resolve from the GCS mirror (default `org.jetbrains.kotlin:kotlin-native-prebuilt`, which the cache won't serve) — see [A private Maven cache](#a-private-maven-cache). |
 | `COOEE_GRADLE_RETRY_ATTEMPTS` / `COOEE_GRADLE_RETRY_BACKOFF_MS` | Gradle network retries written to the user-dir `gradle.properties` (default `6` / `2000`); a value already there wins. |
 | `COOEE_NO_GRADLE_PROPS=1` | Don't write the cloud JVM flags, nor the daemon idle timeout, to the user-dir `gradle.properties` (`$GRADLE_USER_HOME/gradle.properties`). The `java` module writes each flag as a `systemProp.<name>=<value>` line (merge-safe, never overriding a property you set yourself; a line it wrote itself is refreshed each run, so a sandbox proxy port that moved since an earlier session never sticks — what it wrote is recorded in `$GRADLE_USER_HOME/.coo-ee-gradle-props`): the proxy host/port + `nonProxyHosts`, the extra-CA truststore, and `file.encoding=UTF-8`. It never writes `org.gradle.jvmargs` there, which would replace every project's own (its `-Xmx`), and it takes back off the line an earlier version wrote. This is the **primary** channel for those flags — see [JVM flags and `JAVA_TOOL_OPTIONS`](#jvm-flags-and-java_tool_options). |
@@ -1072,6 +1073,33 @@ the 220 MB Kotlin/Native toolchain that ABI dumps and native targets need. Those
 modules are excluded from every repository the cache takes over, and resolve
 from the GCS mirror through a repository that serves nothing else. Set it empty
 to send everything through the cache.
+
+#### Its token-free view: `<base>/cached`
+
+`COO_MAVEN_URL` alone, with no user or token, also turns on the cache's
+token-free view, `<base>/cached/{central,google,gradle-plugins}`: the artifacts
+the cache already stores, which in practice is whatever these builds already use.
+The init script puts it in front of every handler that declares Central, Google
+Maven or the plugin portal, ahead of the GCS mirror and of the token routing. It
+is built so that it can only help:
+
+- It answers only with a stored file or a 404, never a fetch and never a 5xx,
+  and Gradle (8.14 and 9.9, checked) moves on to its next repository on a 404.
+  It does fail on a 5xx, a hang, or a POM whose jar then 404s.
+- It serves a POM only when the module's main jar, aar or klib is stored beside
+  it, because Gradle takes all of a module's artifacts from the repository that
+  answered its metadata. It never serves `maven-metadata.xml`, so dynamic versions
+  and snapshots resolve from the build's own repositories.
+- It is added only after a 3-second probe sees it answer, once per build, so an
+  unreachable or hanging cache costs at most the probe.
+- It is added only to handlers that already declare one of those repositories,
+  like the mirror, so a build with no `pluginManagement` repositories keeps the
+  plugin portal and a `FAIL_ON_PROJECT_REPOS` build is unaffected.
+
+`COO_MAVEN_CACHED=false` turns it off. The one gap: a module whose main artifact
+is cached but which also needs a classifier artifact these builds never fetched
+(natives for another platform) gets a 404 for it, and Gradle does not look
+elsewhere.
 
 In GitHub Actions:
 
