@@ -36,7 +36,7 @@ want_host maven-central.storage-download.googleapis.com "Google's Maven Central 
 # host is whatever COO_MAVEN_URL names; nothing here hard-codes one.
 if [[ -n "${COO_MAVEN_URL:-}" ]]; then
   _cooee_cache_host="${COO_MAVEN_URL#*://}"; _cooee_cache_host="${_cooee_cache_host%%[/:]*}"
-  [[ -n "$_cooee_cache_host" ]] && want_host "$_cooee_cache_host" "the private Maven cache COO_MAVEN_URL names, which the Gradle init script resolves Central, Google Maven and the plugin portal through when COO_MAVEN_USER/COO_MAVEN_TOKEN are set"
+  [[ -n "$_cooee_cache_host" ]] && want_host "$_cooee_cache_host" "the private Maven cache COO_MAVEN_URL names: the Gradle init script tries its token-free <base>/cached view first, and with COO_MAVEN_USER/COO_MAVEN_TOKEN set also resolves Central, Google Maven and the plugin portal through it"
   unset _cooee_cache_host
 fi
 want_host api.foojay.io        "Java distro metadata for Gradle toolchains"
