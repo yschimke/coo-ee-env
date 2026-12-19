@@ -207,3 +207,120 @@ test("in Antigravity cloud without agy, installs hooks.json with absolute script
   assert.ok(fs.existsSync(path.join(expectedScripts, "pr-watch.py")));
   assert.ok(fs.existsSync(path.join(home, ".gemini/config/skills/pr-watch/SKILL.md")));
 });
+
+test("cloud hook install shell-quotes paths with spaces and preserves externally-owned skills", () => {
+  const base = tmp("cooee-ap-space-");
+  const home = path.join(base, "home with spaces");
+  fs.mkdirSync(home, { recursive: true });
+  const stub = claudeStub(home);
+  const market = tmp("cooee-ap-market-");
+  const pluginDir = path.join(market, "plugins/pr-watch");
+  fs.mkdirSync(path.join(pluginDir, "scripts"), { recursive: true });
+  fs.mkdirSync(path.join(pluginDir, "skills/pr-watch"), { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, "scripts/pr-watch.py"), "#!/bin/sh\necho OK \"$@\"\n");
+  fs.writeFileSync(path.join(pluginDir, "skills/pr-watch/SKILL.md"), "marketplace copy\n");
+  fs.writeFileSync(
+    path.join(pluginDir, "hooks.json"),
+    JSON.stringify({
+      "pr-watch": {
+        Stop: [{ hooks: [{ type: "command", command: "./scripts/pr-watch.py --harness=antigravity", timeout: 30 }] }],
+      },
+    }),
+  );
+
+  // User already has a customized skill directory at ~/.gemini/config/skills/pr-watch.
+  const userSkill = path.join(home, ".gemini/config/skills/pr-watch");
+  fs.mkdirSync(userSkill, { recursive: true });
+  fs.writeFileSync(path.join(userSkill, "SKILL.md"), "user customized\n");
+
+  const out = run("agent-plugins[pr-watch]", home, stub.dir, {
+    COOEE_AGENTS: "gemini",
+    COOEE_AGENT_PLUGINS_SOURCE_DIR: market,
+  });
+  assert.match(out, /kept ~\/\.gemini\/config\/skills\/pr-watch, installed by something else/);
+  assert.equal(
+    fs.readFileSync(path.join(userSkill, "SKILL.md"), "utf8"),
+    "user customized\n",
+    "customized skill dir must not be overwritten",
+  );
+
+  const hooks = JSON.parse(fs.readFileSync(path.join(home, ".gemini/config/hooks.json"), "utf8"));
+  const cmd = hooks["pr-watch"].Stop[0].hooks[0].command;
+  const runOut = execFileSync("/bin/sh", ["-c", cmd], { encoding: "utf8" });
+  assert.equal(runOut.trim(), "OK --harness=antigravity", "quoted hook command executes cleanly with spaces in HOME");
+});
+
+test("in Codex cloud without codex CLI, merges codex-hooks.json into CODEX_HOME/hooks.json and links skills", () => {
+  const base = tmp("cooee-ap-codex-");
+  const home = path.join(base, "home with spaces");
+  const codexHome = path.join(home, ".codex");
+  fs.mkdirSync(codexHome, { recursive: true });
+  const stub = claudeStub(home);
+  const market = tmp("cooee-ap-market-");
+  const pluginDir = path.join(market, "plugins/pr-watch");
+  fs.mkdirSync(path.join(pluginDir, "scripts"), { recursive: true });
+  fs.mkdirSync(path.join(pluginDir, "hooks"), { recursive: true });
+  fs.mkdirSync(path.join(pluginDir, "skills/pr-watch"), { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, "scripts/pr-watch.py"), "#!/bin/sh\necho CODEX \"$@\"\n");
+  fs.writeFileSync(path.join(pluginDir, "scripts/pr-watch-session-start.sh"), "#!/bin/sh\necho START \"$@\"\n");
+  fs.writeFileSync(path.join(pluginDir, "skills/pr-watch/SKILL.md"), "---\nname: pr-watch\n---\n");
+  fs.writeFileSync(
+    path.join(pluginDir, "hooks/codex-hooks.json"),
+    JSON.stringify({
+      hooks: {
+        SessionStart: [
+          {
+            matcher: "startup|resume",
+            hooks: [
+              {
+                type: "command",
+                command: "\"${CLAUDE_PLUGIN_ROOT}/scripts/pr-watch-session-start.sh\" --harness=codex",
+                timeout: 30,
+              },
+            ],
+          },
+        ],
+        Stop: [
+          {
+            hooks: [
+              {
+                type: "command",
+                command: "\"${CLAUDE_PLUGIN_ROOT}/scripts/pr-watch.py\" --harness=codex",
+                timeout: 30,
+              },
+            ],
+          },
+        ],
+      },
+    }),
+  );
+
+  // Pre-populate an existing Codex hook to verify merge + deduplication.
+  fs.writeFileSync(
+    path.join(codexHome, "hooks.json"),
+    JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "/usr/bin/true" }] }] } }),
+  );
+
+  const env = {
+    COOEE_AGENTS: "codex",
+    CODEX_HOME: codexHome,
+    COOEE_AGENT_PLUGINS_SOURCE_DIR: market,
+  };
+  const out = run("agent-plugins[pr-watch]", home, stub.dir, env);
+  assert.match(out, /installed pr-watch into ~\/\.codex\/ \(Codex cloud\)/);
+  assert.match(out, /PRESENT/);
+
+  const hooks = JSON.parse(fs.readFileSync(path.join(codexHome, "hooks.json"), "utf8"));
+  assert.equal(hooks.hooks.Stop.length, 2, "keeps existing Stop hook and appends pr-watch");
+  const stopCmd = hooks.hooks.Stop[1].hooks[0].command;
+  assert.equal(execFileSync("/bin/sh", ["-c", stopCmd], { encoding: "utf8" }).trim(), "CODEX --harness=codex");
+  const startCmd = hooks.hooks.SessionStart[0].hooks[0].command;
+  assert.equal(execFileSync("/bin/sh", ["-c", startCmd], { encoding: "utf8" }).trim(), "START --harness=codex");
+  assert.ok(fs.lstatSync(path.join(home, ".agents/skills/pr-watch")).isSymbolicLink());
+
+  // Re-running is idempotent (no duplicate hook entries).
+  run("agent-plugins[pr-watch]", home, stub.dir, env);
+  const hooksAfter = JSON.parse(fs.readFileSync(path.join(codexHome, "hooks.json"), "utf8"));
+  assert.equal(hooksAfter.hooks.Stop.length, 2);
+  assert.equal(hooksAfter.hooks.SessionStart.length, 1);
+});
