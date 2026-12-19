@@ -127,3 +127,83 @@ test("an enabled combined compose-preview plugin is not doubled up", () => {
   assert.match(out, /compose-render skipped/);
   assert.match(out, /PRESENT/);
 });
+
+test("installs plugins through the agy CLI when present, once", () => {
+  const home = tmp("cooee-ap-home-");
+  const stub = claudeStub(home);
+  const agyLog = path.join(stub.dir, "agy.log");
+  const agyState = path.join(stub.dir, "agy.list");
+  fs.writeFileSync(
+    path.join(stub.dir, "agy"),
+    `#!/bin/sh
+echo "$*" >> "${agyLog}"
+if [ "$1" = plugin ] && [ "$2" = list ]; then
+  [ -f "${agyState}" ] && cat "${agyState}"
+  exit 0
+fi
+if [ "$1" = plugin ] && [ "$2" = install ]; then
+  basename "$3" >> "${agyState}"
+fi
+exit 0
+`,
+  );
+  fs.chmodSync(path.join(stub.dir, "agy"), 0o755);
+
+  const out = run("agent-plugins[pr-watch]", home, stub.dir, { COOEE_AGENTS: "gemini" });
+  assert.match(out, /PRESENT/);
+  const calls = fs.readFileSync(agyLog, "utf8");
+  assert.match(calls, /plugin install https:\/\/github\.com\/yschimke\/compose-agent-plugins\/tree\/main\/plugins\/pr-watch/);
+  assert.match(calls, /plugin enable pr-watch/);
+
+  // Second run sees pr-watch in `agy plugin list` and does not reinstall.
+  const before = calls.split("\n").length;
+  run("agent-plugins[pr-watch]", home, stub.dir, { COOEE_AGENTS: "gemini" });
+  const after = fs.readFileSync(agyLog, "utf8").split("\n").length;
+  assert.equal(after - before, 2, "only plugin list calls on second run");
+});
+
+test("in Antigravity cloud without agy, installs hooks.json with absolute script paths and skills", () => {
+  const home = tmp("cooee-ap-home-");
+  const stub = claudeStub(home);
+  const market = tmp("cooee-ap-market-");
+  const pluginDir = path.join(market, "plugins/pr-watch");
+  fs.mkdirSync(path.join(pluginDir, "scripts"), { recursive: true });
+  fs.mkdirSync(path.join(pluginDir, "skills/pr-watch"), { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, "scripts/pr-watch.py"), "#!/usr/bin/env python3\n");
+  fs.writeFileSync(path.join(pluginDir, "scripts/pr-watch-session-start.sh"), "#!/bin/sh\n");
+  fs.writeFileSync(path.join(pluginDir, "skills/pr-watch/SKILL.md"), "---\nname: pr-watch\n---\n");
+  fs.writeFileSync(
+    path.join(pluginDir, "hooks.json"),
+    JSON.stringify({
+      "pr-watch": {
+        SessionStart: [{ hooks: [{ type: "command", command: "./scripts/pr-watch-session-start.sh --harness=antigravity", timeout: 30 }] }],
+        Stop: [{ hooks: [{ type: "command", command: "./scripts/pr-watch.py --harness=antigravity", timeout: 30 }] }],
+      },
+    }),
+  );
+
+  // Pre-populate an unrelated hook to verify merge preserves existing keys.
+  fs.mkdirSync(path.join(home, ".gemini/config"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".gemini/config/hooks.json"), JSON.stringify({ existing: { Stop: [] } }));
+
+  const out = run("agent-plugins[pr-watch]", home, stub.dir, {
+    COOEE_AGENTS: "gemini",
+    COOEE_AGENT_PLUGINS_SOURCE_DIR: market,
+  });
+  assert.match(out, /installed pr-watch into ~\/\.gemini\/config\/ \(Antigravity cloud\)/);
+  assert.match(out, /PRESENT/);
+
+  const hooks = JSON.parse(fs.readFileSync(path.join(home, ".gemini/config/hooks.json"), "utf8"));
+  assert.deepEqual(hooks.existing, { Stop: [] }, "preserves existing hooks");
+  const expectedScripts = path.join(home, ".local/share/cooee/agent-plugins/pr-watch/scripts");
+  assert.equal(
+    hooks["pr-watch"].Stop[0].hooks[0].command,
+    `${expectedScripts}/pr-watch.py --harness=antigravity`,
+  );
+  assert.equal(
+    hooks["pr-watch"].SessionStart[0].hooks[0].command,
+    `${expectedScripts}/pr-watch-session-start.sh --harness=antigravity`,
+  );
+  assert.ok(fs.existsSync(path.join(expectedScripts, "pr-watch.py")));
+  assert.ok(fs.existsSync(path.join(home, ".gemini/config/skills/pr-watch/SKILL.md")));
+});

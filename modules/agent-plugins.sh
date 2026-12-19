@@ -12,8 +12,11 @@
 #               the `claude` CLI, the same `extraKnownMarketplaces` and
 #               `enabledPlugins` entries are written for Claude Code to install
 #               at startup. Codex, when it is on the box — `codex plugin
-#               marketplace add` + `codex plugin add`.
-#    params   : the plugins to install, e.g. `agent-plugins[compose-render,android-simulator]`.
+#               marketplace add` + `codex plugin add`. Antigravity — `agy plugin
+#               install` + `agy plugin enable` when `agy` is on PATH, or in
+#               cloud sandboxes without `agy`, installs the plugin's `hooks.json`
+#               (with absolute script paths) and skills into `~/.gemini/config/`.
+#    params   : the plugins to install, e.g. `agent-plugins[compose-render,android-simulator,pr-watch]`.
 #               Default: compose-render, android-simulator, compose-ui-builder.
 #               COOEE_AGENT_PLUGINS (space-separated, `none` for none) overrides
 #               the list, so an implied install can be narrowed or turned off.
@@ -172,15 +175,197 @@ cooee_codex_plugins_install() {  # <plugin> ...
   done
 }
 
-# Fast-path presence: every requested plugin is installed for Claude Code. (A
-# plugin only declared, waiting for Claude Code's startup to fetch it, is not —
-# so the next session's hook finishes the install with the CLI.)
-cooee_present_agent-plugins() {
+# Antigravity: use `agy plugin install` + `enable` when the CLI is present; in
+# cloud VMs (Remote Agents) without `agy`, install each plugin's root
+# `hooks.json` (rewriting plugin-relative `./scripts/...` paths to absolute
+# paths under ~/.local/share/cooee/agent-plugins/<plugin>/scripts/) into
+# `~/.gemini/config/hooks.json` and copy its skills into `~/.gemini/config/skills/`.
+cooee_antigravity_cache_dir() {
+  printf '%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/coo-ee/agent-plugins/$COOEE_AGENT_PLUGINS_MARKETPLACE_NAME"
+}
+
+cooee_antigravity_data_dir() {
+  printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/cooee/agent-plugins"
+}
+
+cooee_antigravity_plugin_installed() {  # <plugin>
+  local p="$1"
+  if command -v agy >/dev/null 2>&1; then
+    agy plugin list </dev/null 2>/dev/null | grep -qE "(^|[[:space:]])${p}([[:space:]]|$)"
+    return
+  fi
+  local hooks_file="$HOME/.gemini/config/hooks.json"
+  if [[ -f "$hooks_file" ]]; then
+    if command -v python3 >/dev/null 2>&1; then
+      python3 - "$hooks_file" "$p" <<'PY' 2>/dev/null && return 0
+import json, sys
+data = json.load(open(sys.argv[1]))
+sys.exit(0 if isinstance(data, dict) and sys.argv[2] in data else 1)
+PY
+    fi
+  fi
+  [[ -d "$HOME/.gemini/config/skills/$p" ]]
+}
+
+cooee_antigravity_fetch_marketplace() {
+  if [[ -n "${COOEE_AGENT_PLUGINS_SOURCE_DIR:-}" && -d "$COOEE_AGENT_PLUGINS_SOURCE_DIR" ]]; then
+    printf '%s\n' "$COOEE_AGENT_PLUGINS_SOURCE_DIR"
+    return 0
+  fi
+  command -v git >/dev/null 2>&1 || return 1
+  local dest; dest="$(cooee_antigravity_cache_dir)"
+  mkdir -p "$(dirname "$dest")"
+  if [[ -d "$dest/.git" ]]; then
+    git -C "$dest" fetch --quiet --depth 1 origin HEAD </dev/null >/dev/null 2>&1 \
+      && git -C "$dest" reset --quiet --hard FETCH_HEAD </dev/null >/dev/null 2>&1 || true
+  else
+    git clone --quiet --depth 1 "https://github.com/$COOEE_AGENT_PLUGINS_MARKETPLACE.git" "$dest" </dev/null >/dev/null 2>&1 || return 1
+  fi
+  printf '%s\n' "$dest"
+}
+
+cooee_antigravity_cloud_install_plugin() {  # <source_dir> <plugin>
+  local src_root="$1" p="$2"
+  local plugin_dir="$src_root/plugins/$p"
+  if [[ ! -d "$plugin_dir" ]]; then
+    warn "agent-plugins: plugin '$p' not found in $COOEE_AGENT_PLUGINS_MARKETPLACE (Antigravity)."
+    return 1
+  fi
+  local installed_any=0
+
+  if [[ -d "$plugin_dir/scripts" ]]; then
+    local target_scripts; target_scripts="$(cooee_antigravity_data_dir)/$p/scripts"
+    mkdir -p "$target_scripts"
+    cp -R "$plugin_dir/scripts/." "$target_scripts/"
+    chmod +x "$target_scripts"/* 2>/dev/null || true
+  fi
+
+  if [[ -f "$plugin_dir/hooks.json" ]]; then
+    local hooks_dest="$HOME/.gemini/config/hooks.json"
+    local target_scripts; target_scripts="$(cooee_antigravity_data_dir)/$p/scripts"
+    mkdir -p "$(dirname "$hooks_dest")"
+    [[ -s "$hooks_dest" ]] || printf '{}\n' > "$hooks_dest"
+    if command -v python3 >/dev/null 2>&1; then
+      python3 - "$plugin_dir/hooks.json" "$hooks_dest" "$target_scripts" <<'PY' && installed_any=1
+import json, sys
+src_path, dst_path, scripts_dir = sys.argv[1], sys.argv[2], sys.argv[3].rstrip("/")
+src = json.load(open(src_path, encoding="utf-8"))
+dst = json.load(open(dst_path, encoding="utf-8"))
+if not isinstance(dst, dict):
+    dst = {}
+
+def rewrite(value):
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if k == "command" and isinstance(v, str) and v.startswith("./scripts/"):
+                out[k] = scripts_dir + "/" + v[len("./scripts/"):]
+            else:
+                out[k] = rewrite(v)
+        return out
+    if isinstance(value, list):
+        return [rewrite(item) for item in value]
+    return value
+
+for key, val in src.items():
+    dst[key] = rewrite(val)
+with open(dst_path, "w", encoding="utf-8") as fh:
+    json.dump(dst, fh, indent=2)
+    fh.write("\n")
+PY
+    elif command -v node >/dev/null 2>&1; then
+      node -e '
+        const fs = require("fs");
+        const [srcPath, dstPath, scriptsDir] = process.argv.slice(1);
+        const prefix = scriptsDir.replace(/\/+$/, "") + "/";
+        const src = JSON.parse(fs.readFileSync(srcPath, "utf8"));
+        let dst = JSON.parse(fs.readFileSync(dstPath, "utf8"));
+        if (!dst || typeof dst !== "object" || Array.isArray(dst)) dst = {};
+        const rewrite = (v) => {
+          if (Array.isArray(v)) return v.map(rewrite);
+          if (v && typeof v === "object") {
+            const out = {};
+            for (const [k, val] of Object.entries(v)) {
+              out[k] = k === "command" && typeof val === "string" && val.startsWith("./scripts/")
+                ? prefix + val.slice("./scripts/".length)
+                : rewrite(val);
+            }
+            return out;
+          }
+          return v;
+        };
+        for (const [k, v] of Object.entries(src)) dst[k] = rewrite(v);
+        fs.writeFileSync(dstPath, JSON.stringify(dst, null, 2) + "\n");' \
+        "$plugin_dir/hooks.json" "$hooks_dest" "$target_scripts" && installed_any=1
+    else
+      warn "agent-plugins: could not merge $p hooks into ~/.gemini/config/hooks.json (no python3/node)."
+    fi
+  fi
+
+  if [[ -d "$plugin_dir/skills" ]]; then
+    local skill_dir skill_name
+    for skill_dir in "$plugin_dir/skills"/*; do
+      [[ -d "$skill_dir" ]] || continue
+      skill_name="$(basename "$skill_dir")"
+      mkdir -p "$HOME/.gemini/config/skills/$skill_name"
+      cp -R "$skill_dir/." "$HOME/.gemini/config/skills/$skill_name/"
+      installed_any=1
+    done
+  fi
+
+  if (( installed_any )); then
+    ok "agent-plugins: installed $p into ~/.gemini/config/ (Antigravity cloud)."
+  fi
+}
+
+cooee_antigravity_plugins_install() {  # <plugin> ...
+  if ! cooee_agent_present gemini && ! command -v agy >/dev/null 2>&1; then
+    return 0
+  fi
   local p
+  if command -v agy >/dev/null 2>&1; then
+    local listed
+    listed="$(agy plugin list </dev/null 2>/dev/null || true)"
+    for p in "$@"; do
+      if printf '%s\n' "$listed" | grep -qE "(^|[[:space:]])${p}([[:space:]]|$)"; then
+        ok "agent-plugins: $p already installed (Antigravity)."
+        continue
+      fi
+      if agy plugin install "https://github.com/$COOEE_AGENT_PLUGINS_MARKETPLACE/tree/main/plugins/$p" </dev/null >/dev/null 2>&1 \
+         && agy plugin enable "$p" </dev/null >/dev/null 2>&1; then
+        ok "agent-plugins: installed $p (Antigravity)."
+      else
+        warn "agent-plugins: 'agy plugin install $p' failed."
+      fi
+    done
+    return 0
+  fi
+
+  local src_dir
+  if ! src_dir="$(cooee_antigravity_fetch_marketplace)"; then
+    warn "agent-plugins: could not fetch $COOEE_AGENT_PLUGINS_MARKETPLACE for Antigravity cloud hooks/skills."
+    return 0
+  fi
+  for p in "$@"; do
+    cooee_antigravity_cloud_install_plugin "$src_dir" "$p" || true
+  done
+}
+
+# Fast-path presence: every requested plugin is installed for Claude Code (and
+# for Antigravity when present). A plugin only declared, waiting for Claude
+# Code's startup to fetch it, is not — so the next session's hook finishes it.
+cooee_present_agent-plugins() {
+  local p check_ag=0
+  if cooee_agent_present gemini || command -v agy >/dev/null 2>&1; then
+    check_ag=1
+  fi
   local -a params=()
   [[ -n "${_MODULE_PARAMS[agent-plugins]:-}" ]] && IFS=',' read -r -a params <<< "${_MODULE_PARAMS[agent-plugins]}"
   while IFS= read -r p; do
     [[ -z "$p" ]] && continue
+    if (( check_ag )) && ! cooee_antigravity_plugin_installed "$p"; then
+      return 1
+    fi
     cooee_claude_plugin_installed "$p" && continue
     cooee_claude_enabled_plugins | grep -qxF "$COOEE_AGENT_PLUGINS_COMBINED@$COOEE_AGENT_PLUGINS_MARKETPLACE_NAME" && continue
     return 1
@@ -198,6 +383,7 @@ module_agent-plugins() {
   log "agent-plugins: ${plugins[*]} from ${COOEE_AGENT_PLUGINS_MARKETPLACE}"
   cooee_claude_plugins_install "${plugins[@]}"
   cooee_codex_plugins_install "${plugins[@]}"
+  cooee_antigravity_plugins_install "${plugins[@]}"
 
   # A plugin brings its MCP server's config, not the command it runs.
   local p
