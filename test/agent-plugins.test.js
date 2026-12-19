@@ -323,4 +323,52 @@ test("in Codex cloud without codex CLI, merges codex-hooks.json into CODEX_HOME/
   const hooksAfter = JSON.parse(fs.readFileSync(path.join(codexHome, "hooks.json"), "utf8"));
   assert.equal(hooksAfter.hooks.Stop.length, 2);
   assert.equal(hooksAfter.hooks.SessionStart.length, 1);
+
+  // An existing SessionStart entry with the same command but a different matcher is NOT dropped.
+  hooksAfter.hooks.SessionStart = [
+    {
+      matcher: "startup",
+      hooks: [{ type: "command", command: startCmd, timeout: 30 }],
+    },
+  ];
+  fs.writeFileSync(path.join(codexHome, "hooks.json"), JSON.stringify(hooksAfter));
+  run("agent-plugins[pr-watch]", home, stub.dir, env);
+  const hooksWithMatcher = JSON.parse(fs.readFileSync(path.join(codexHome, "hooks.json"), "utf8"));
+  assert.equal(hooksWithMatcher.hooks.SessionStart.length, 2, "entry with different matcher must be added");
+});
+
+test("Antigravity cloud install does not mark Codex cloud as already installed", () => {
+  const home = tmp("cooee-ap-both-");
+  const codexHome = path.join(home, ".codex");
+  fs.mkdirSync(codexHome, { recursive: true });
+  const stub = claudeStub(home);
+  const market = tmp("cooee-ap-market-");
+  const pluginDir = path.join(market, "plugins/pr-watch");
+  fs.mkdirSync(path.join(pluginDir, "scripts"), { recursive: true });
+  fs.mkdirSync(path.join(pluginDir, "hooks"), { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, "scripts/pr-watch.py"), "#!/bin/sh\n");
+  fs.writeFileSync(
+    path.join(pluginDir, "hooks.json"),
+    JSON.stringify({ "pr-watch": { Stop: [{ hooks: [{ type: "command", command: "./scripts/pr-watch.py" }] }] } }),
+  );
+  fs.writeFileSync(
+    path.join(pluginDir, "hooks/codex-hooks.json"),
+    JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "\"${CLAUDE_PLUGIN_ROOT}/scripts/pr-watch.py\"" }] }] } }),
+  );
+
+  // Install for Antigravity only.
+  run("agent-plugins[pr-watch]", home, stub.dir, {
+    COOEE_AGENTS: "gemini",
+    COOEE_AGENT_PLUGINS_SOURCE_DIR: market,
+  });
+
+  // Checking presence with Codex enabled must report ABSENT until Codex is installed.
+  const body = render("agent-plugins[pr-watch]").body.replace(/^main "\$@"$/m, ":");
+  const checkFile = path.join(tmp("cooee-ap-check-"), "check.sh");
+  fs.writeFileSync(checkFile, `${body}\ncooee_init_profile\ncooee_present_agent-plugins && echo PRESENT || echo ABSENT\n`);
+  const checkOut = execFileSync("bash", [checkFile], {
+    encoding: "utf8",
+    env: { HOME: home, PATH: `${stub.dir}:/usr/bin:/bin`, COOEE_AGENTS: "codex", CODEX_HOME: codexHome },
+  });
+  assert.match(checkOut, /ABSENT/);
 });

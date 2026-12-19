@@ -283,23 +283,13 @@ elif mode == "codex":
         if not isinstance(existing, list):
             existing = []
             dst_hooks[event_name] = existing
-        seen_cmds = {
-            h.get("command")
-            for item in existing
-            if isinstance(item, dict)
-            for h in (item.get("hooks") or [])
-            if isinstance(h, dict) and isinstance(h.get("command"), str)
-        }
+        seen_entries = {json.dumps(item, sort_keys=True) for item in existing}
         for entry in entries:
-            entry_cmds = {
-                h.get("command")
-                for h in (entry.get("hooks") or [])
-                if isinstance(entry, dict) and isinstance(h, dict) and isinstance(h.get("command"), str)
-            }
-            if entry_cmds and entry_cmds.issubset(seen_cmds):
+            sig = json.dumps(entry, sort_keys=True)
+            if sig in seen_entries:
                 continue
             existing.append(entry)
-            seen_cmds.update(entry_cmds)
+            seen_entries.add(sig)
 
 with open(dst_path, "w", encoding="utf-8") as fh:
     json.dump(dst, fh, indent=2)
@@ -333,6 +323,13 @@ PY
         }
         return v;
       };
+      const canonical = (v) => {
+        if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
+        if (v && typeof v === "object") {
+          return "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + canonical(v[k])).join(",") + "}";
+        }
+        return JSON.stringify(v);
+      };
       const rewritten = rewrite(src);
       if (mode === "antigravity") {
         for (const [k, v] of Object.entries(rewritten)) dst[k] = v;
@@ -343,18 +340,12 @@ PY
           if (!Array.isArray(entries)) continue;
           if (!Array.isArray(dst.hooks[ev])) dst.hooks[ev] = [];
           const existing = dst.hooks[ev];
-          const seen = new Set();
-          for (const item of existing) {
-            for (const h of (item && Array.isArray(item.hooks) ? item.hooks : [])) {
-              if (h && typeof h.command === "string") seen.add(h.command);
-            }
-          }
+          const seen = new Set(existing.map(canonical));
           for (const entry of entries) {
-            const cmds = (entry && Array.isArray(entry.hooks) ? entry.hooks : [])
-              .map((h) => h && h.command).filter((c) => typeof c === "string");
-            if (cmds.length > 0 && cmds.every((c) => seen.has(c))) continue;
+            const sig = canonical(entry);
+            if (seen.has(sig)) continue;
             existing.push(entry);
-            for (const c of cmds) seen.add(c);
+            seen.add(sig);
           }
         }
       }
@@ -375,8 +366,8 @@ cooee_codex_plugin_installed() {  # <plugin>
     codex plugin list </dev/null 2>/dev/null | grep -qF "${p}@${name}"
     return
   fi
-  local data_root; data_root="$(cooee_agent_plugins_data_dir)"
-  [[ -d "$data_root/$p/scripts" ]] || [[ -d "$data_root/$p/skills" ]]
+  local codex_home="${CODEX_HOME:-$HOME/.codex}"
+  [[ -f "$codex_home/.cooee-plugins/$p" ]]
 }
 
 cooee_codex_cloud_install_plugin() {  # <source_dir> <plugin>
@@ -386,7 +377,7 @@ cooee_codex_cloud_install_plugin() {  # <source_dir> <plugin>
     warn "agent-plugins: plugin '$p' not found in $COOEE_AGENT_PLUGINS_MARKETPLACE (Codex)."
     return 1
   fi
-  local installed_any=0 target_scripts codex_home hooks_src
+  local installed_any=0 hooks_ok=1 target_scripts codex_home hooks_src
   target_scripts="$(cooee_agent_plugins_stage_scripts "$plugin_dir" "$p")"
   codex_home="${CODEX_HOME:-$HOME/.codex}"
 
@@ -397,14 +388,20 @@ cooee_codex_cloud_install_plugin() {  # <source_dir> <plugin>
     hooks_src="$plugin_dir/hooks/hooks.json"
   fi
   if [[ -n "$hooks_src" ]]; then
-    cooee_agent_plugins_merge_hooks codex "$hooks_src" "$codex_home/hooks.json" "$target_scripts" && installed_any=1
+    if cooee_agent_plugins_merge_hooks codex "$hooks_src" "$codex_home/hooks.json" "$target_scripts"; then
+      installed_any=1
+    else
+      hooks_ok=0
+    fi
   fi
 
   if cooee_agent_plugins_link_skills "$plugin_dir" "$p" "$HOME/.agents/skills"; then
     installed_any=1
   fi
 
-  if (( installed_any )); then
+  if (( installed_any && hooks_ok )); then
+    mkdir -p "$codex_home/.cooee-plugins"
+    : > "$codex_home/.cooee-plugins/$p"
     ok "agent-plugins: installed $p into ${codex_home/#$HOME/\~}/ (Codex cloud)."
   fi
 }
