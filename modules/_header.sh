@@ -1149,7 +1149,7 @@ cooee_detect_provider() {
     COOEE_PROVIDER=codex;  COOEE_PROVIDER_LABEL="the Codex base image"
   elif [[ -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" || -n "${CLAUDE_ENV_FILE:-}" ]]; then
     COOEE_PROVIDER=claude; COOEE_PROVIDER_LABEL="the Claude Code environment"
-  elif [[ -n "${GEMINI_CLI:-}" || -n "${GOOGLE_CLOUD_AGENT:-}" || -n "${ANTIGRAVITY:-}" ]]; then
+  elif [[ -n "${GEMINI_CLI:-}" || -n "${GOOGLE_CLOUD_AGENT:-}" || -n "${ANTIGRAVITY:-}" || -n "${ANTIGRAVITY_APP_DATA_DIR:-}" || -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]]; then
     COOEE_PROVIDER=gemini; COOEE_PROVIDER_LABEL="the Gemini / Antigravity sandbox"
   fi
 }
