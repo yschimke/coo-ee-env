@@ -4,7 +4,7 @@
 #    type     : agent plugins (NOT Nix packages, NOT bare skills): installed from
 #               a plugin marketplace, by default yschimke/compose-agent-plugins,
 #               through the agent's own plugin CLI.
-#    software : the compose-render, android-simulator and compose-ui-builder agent plugins.
+#    software : the compose-render, android-simulator, compose-ui-builder and pr-watch agent plugins.
 #               Claude Code: `claude plugin marketplace add` + `claude plugin
 #               install <plugin>@<marketplace> --scope user`, which enables each
 #               in ~/.claude/settings.json and fills the plugin cache, so the
@@ -16,8 +16,8 @@
 #               install` + `agy plugin enable` when `agy` is on PATH, or in
 #               cloud sandboxes without `agy`, installs the plugin's `hooks.json`
 #               (with absolute script paths) and skills into `~/.gemini/config/`.
-#    params   : the plugins to install, e.g. `agent-plugins[compose-render,android-simulator,pr-watch]`.
-#               Default: compose-render, android-simulator, compose-ui-builder.
+#    params   : the plugins to install, e.g. `agent-plugins[compose-render,android-simulator]`.
+#               Default: compose-render, android-simulator, compose-ui-builder, pr-watch.
 #               COOEE_AGENT_PLUGINS (space-separated, `none` for none) overrides
 #               the list, so an implied install can be narrowed or turned off.
 #    hosts    : github.com (the marketplace clone)
@@ -34,11 +34,19 @@ COOEE_AGENT_PLUGINS_MARKETPLACE="${COOEE_AGENT_PLUGINS_MARKETPLACE:-yschimke/com
 # The marketplace's own name (its .claude-plugin/marketplace.json `name`), which
 # every `<plugin>@<marketplace>` id carries.
 COOEE_AGENT_PLUGINS_MARKETPLACE_NAME="${COOEE_AGENT_PLUGINS_MARKETPLACE_NAME:-compose-agent-plugins}"
-COOEE_AGENT_PLUGINS_DEFAULT="compose-render android-simulator compose-ui-builder"
-# The combined plugin: it carries what the three targeted ones do, so installing
+COOEE_AGENT_PLUGINS_DEFAULT="compose-render android-simulator compose-ui-builder pr-watch"
+# The combined plugin: it carries what the three Compose ones do, so installing
 # both loads every server and skill twice (compose-agent-plugins says to
-# uninstall it first). A box that already has it enabled keeps it.
+# uninstall it first). A box that already has it enabled keeps it; standalone
+# plugins not carried by it (like pr-watch) still install.
 COOEE_AGENT_PLUGINS_COMBINED="compose-preview"
+
+cooee_plugin_in_combined() {  # <plugin>
+  case "$1" in
+    compose-render|android-simulator|compose-ui-builder) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
 # The plugins to install, one per line: COOEE_AGENT_PLUGINS, else the request's
 # params, else the default set. Names only — anything else is dropped.
@@ -117,7 +125,7 @@ cooee_claude_plugins_install() {  # <plugin> ...
   local -a want=()
   if cooee_claude_enabled_plugins | grep -qxF "$COOEE_AGENT_PLUGINS_COMBINED@$name"; then
     for p in "$@"; do
-      if [[ "$p" == "$COOEE_AGENT_PLUGINS_COMBINED" ]]; then want+=("$p"); continue; fi
+      if ! cooee_plugin_in_combined "$p"; then want+=("$p"); continue; fi
       log "agent-plugins: $p skipped — the combined $COOEE_AGENT_PLUGINS_COMBINED@$name is enabled and already carries it (uninstall that one to switch)."
     done
   else
@@ -536,7 +544,10 @@ cooee_present_agent-plugins() {
       return 1
     fi
     cooee_claude_plugin_installed "$p" && continue
-    cooee_claude_enabled_plugins | grep -qxF "$COOEE_AGENT_PLUGINS_COMBINED@$COOEE_AGENT_PLUGINS_MARKETPLACE_NAME" && continue
+    if cooee_plugin_in_combined "$p" \
+      && cooee_claude_enabled_plugins | grep -qxF "$COOEE_AGENT_PLUGINS_COMBINED@$COOEE_AGENT_PLUGINS_MARKETPLACE_NAME"; then
+      continue
+    fi
     return 1
   done < <(cooee_agent_plugins_list "${params[@]}")
   return 0

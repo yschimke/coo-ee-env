@@ -35,7 +35,7 @@
 # See cooee_compose_desktop_gl, cooee_compose_wrap_render_jdk and
 # cooee_gradle_init_desktop_gl.
 # The agent plugins and the simulator ride along: `agent-plugins` installs the
-# compose-render, android-simulator and compose-ui-builder plugins into Claude
+# compose-render, android-simulator, compose-ui-builder and pr-watch plugins into Claude
 # Code (and Codex), and `android-simulator` the CLI that plugin's MCP server
 # runs. COOEE_AGENT_PLUGINS=none keeps the plugins out; the skills are then
 # linked as before.
