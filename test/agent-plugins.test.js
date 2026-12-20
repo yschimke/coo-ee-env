@@ -164,16 +164,18 @@ exit 0
   assert.equal(after - before, 2, "only plugin list calls on second run");
 });
 
-test("in Antigravity cloud without agy, installs hooks.json with absolute script paths and skills", () => {
+test("in Antigravity cloud without agy, installs hooks.json, skills, and rules for Desktop and Remote", () => {
   const home = tmp("cooee-ap-home-");
   const stub = claudeStub(home);
   const market = tmp("cooee-ap-market-");
   const pluginDir = path.join(market, "plugins/pr-watch");
   fs.mkdirSync(path.join(pluginDir, "scripts"), { recursive: true });
   fs.mkdirSync(path.join(pluginDir, "skills/pr-watch"), { recursive: true });
+  fs.mkdirSync(path.join(pluginDir, "rules"), { recursive: true });
   fs.writeFileSync(path.join(pluginDir, "scripts/pr-watch.py"), "#!/usr/bin/env python3\n");
   fs.writeFileSync(path.join(pluginDir, "scripts/pr-watch-session-start.sh"), "#!/bin/sh\n");
   fs.writeFileSync(path.join(pluginDir, "skills/pr-watch/SKILL.md"), "---\nname: pr-watch\n---\n");
+  fs.writeFileSync(path.join(pluginDir, "rules/AGENTS.md"), "# PR Watch\nAlways watch PRs.\n");
   fs.writeFileSync(
     path.join(pluginDir, "hooks.json"),
     JSON.stringify({
@@ -184,30 +186,70 @@ test("in Antigravity cloud without agy, installs hooks.json with absolute script
     }),
   );
 
-  // Pre-populate an unrelated hook to verify merge preserves existing keys.
+  // Pre-populate an unrelated hook and existing GEMINI.md content to verify merge preserves them.
   fs.mkdirSync(path.join(home, ".gemini/config"), { recursive: true });
   fs.writeFileSync(path.join(home, ".gemini/config/hooks.json"), JSON.stringify({ existing: { Stop: [] } }));
+  fs.writeFileSync(path.join(home, ".gemini/GEMINI.md"), "# Existing rules\n");
 
   const out = run("agent-plugins[pr-watch]", home, stub.dir, {
     COOEE_AGENTS: "gemini",
     COOEE_AGENT_PLUGINS_SOURCE_DIR: market,
   });
-  assert.match(out, /installed pr-watch into ~\/\.gemini\/config\/ \(Antigravity cloud\)/);
+  assert.match(out, /installed pr-watch into ~\/\.gemini\/config\/ and ~\/\.agents\/ \(Antigravity cloud\)/);
   assert.match(out, /PRESENT/);
 
-  const hooks = JSON.parse(fs.readFileSync(path.join(home, ".gemini/config/hooks.json"), "utf8"));
-  assert.deepEqual(hooks.existing, { Stop: [] }, "preserves existing hooks");
   const expectedScripts = path.join(home, ".local/share/cooee/agent-plugins/pr-watch/scripts");
-  assert.equal(
-    hooks["pr-watch"].Stop[0].hooks[0].command,
-    `${expectedScripts}/pr-watch.py --harness=antigravity`,
-  );
-  assert.equal(
-    hooks["pr-watch"].SessionStart[0].hooks[0].command,
-    `${expectedScripts}/pr-watch-session-start.sh --harness=antigravity`,
-  );
+  for (const hooksPath of [
+    path.join(home, ".gemini/config/hooks.json"),
+    path.join(home, ".agents/hooks.json"),
+  ]) {
+    const hooks = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
+    assert.equal(
+      hooks["pr-watch"].Stop[0].hooks[0].command,
+      `${expectedScripts}/pr-watch.py --harness=antigravity`,
+    );
+    assert.equal(
+      hooks["pr-watch"].SessionStart[0].hooks[0].command,
+      `${expectedScripts}/pr-watch-session-start.sh --harness=antigravity`,
+    );
+  }
+  const configHooks = JSON.parse(fs.readFileSync(path.join(home, ".gemini/config/hooks.json"), "utf8"));
+  assert.deepEqual(configHooks.existing, { Stop: [] }, "preserves existing hooks");
   assert.ok(fs.existsSync(path.join(expectedScripts, "pr-watch.py")));
   assert.ok(fs.existsSync(path.join(home, ".gemini/config/skills/pr-watch/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(home, ".agents/skills/pr-watch/SKILL.md")));
+
+  const geminiMd = fs.readFileSync(path.join(home, ".gemini/GEMINI.md"), "utf8");
+  assert.match(geminiMd, /# Existing rules/);
+  assert.match(geminiMd, /<!-- coo\.ee\/env:plugin-pr-watch:start -->/);
+  assert.match(geminiMd, /Always watch PRs\./);
+  assert.match(geminiMd, /<!-- coo\.ee\/env:plugin-pr-watch:end -->/);
+
+  // Re-running updates the managed rule block in place without duplicating it.
+  fs.writeFileSync(path.join(pluginDir, "rules/AGENTS.md"), "# PR Watch\nUpdated rule.\n");
+  run("agent-plugins[pr-watch]", home, stub.dir, {
+    COOEE_AGENTS: "gemini",
+    COOEE_AGENT_PLUGINS_SOURCE_DIR: market,
+  });
+  const updatedGeminiMd = fs.readFileSync(path.join(home, ".gemini/GEMINI.md"), "utf8");
+  assert.equal((updatedGeminiMd.match(/plugin-pr-watch:start/g) || []).length, 1);
+  assert.match(updatedGeminiMd, /Updated rule\./);
+  assert.doesNotMatch(updatedGeminiMd, /Always watch PRs\./);
+});
+
+test("detects Antigravity Remote via ANTIGRAVITY_APP_DATA_DIR", () => {
+  const body = render("agent-plugins").body.replace(/^main "\$@"$/m, ":");
+  const file = path.join(tmp("cooee-ap-detect-"), "detect.sh");
+  fs.writeFileSync(file, `${body}\ncooee_detect_provider\necho "$COOEE_PROVIDER"\n`);
+  const out = execFileSync("bash", [file], {
+    encoding: "utf8",
+    env: {
+      HOME: tmp("cooee-ap-home-"),
+      PATH: "/usr/bin:/bin",
+      ANTIGRAVITY_APP_DATA_DIR: "/opt/antigravity",
+    },
+  });
+  assert.equal(out.trim(), "gemini");
 });
 
 test("cloud hook install shell-quotes paths with spaces and preserves externally-owned skills", () => {
