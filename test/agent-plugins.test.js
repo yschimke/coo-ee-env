@@ -71,7 +71,7 @@ test("installs the default plugins through the claude CLI, once", () => {
   assert.match(out, /PRESENT/);
   const calls = stub.calls();
   assert.match(calls, /plugin marketplace add yschimke\/compose-agent-plugins/);
-  for (const p of ["compose-render", "android-simulator", "compose-ui-builder"]) {
+  for (const p of ["compose-render", "android-simulator", "compose-ui-builder", "pr-watch"]) {
     assert.match(calls, new RegExp(`plugin install ${p}@compose-agent-plugins --scope user`));
   }
   // A second run finds them installed and calls nothing.
@@ -110,11 +110,12 @@ test("without the claude CLI, declares the marketplace and enabled plugins", () 
   });
   assert.equal(s.enabledPlugins["compose-render@compose-agent-plugins"], true);
   assert.equal(s.enabledPlugins["compose-ui-builder@compose-agent-plugins"], true);
+  assert.equal(s.enabledPlugins["pr-watch@compose-agent-plugins"], true);
   // Declared but not yet in the cache: the next run still has work to do.
   assert.match(out, /ABSENT/);
 });
 
-test("an enabled combined compose-preview plugin is not doubled up", () => {
+test("an enabled combined compose-preview plugin is not doubled up, while pr-watch still installs", () => {
   const home = tmp("cooee-ap-home-");
   fs.mkdirSync(path.join(home, ".claude"));
   fs.writeFileSync(
@@ -123,7 +124,8 @@ test("an enabled combined compose-preview plugin is not doubled up", () => {
   );
   const stub = claudeStub(home);
   const out = run("agent-plugins", home, stub.dir);
-  assert.doesNotMatch(stub.calls(), /plugin install/);
+  assert.doesNotMatch(stub.calls(), /plugin install (compose-render|android-simulator|compose-ui-builder)@/);
+  assert.match(stub.calls(), /plugin install pr-watch@compose-agent-plugins --scope user/);
   assert.match(out, /compose-render skipped/);
   assert.match(out, /PRESENT/);
 });
