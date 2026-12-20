@@ -131,3 +131,27 @@ test("an empty COOEE_MAVEN_CACHE_BYPASS turns the bypass off", () => {
   run(guh, { COOEE_MAVEN_CACHE_BYPASS: "" });
   assert.match(initOf(guh), /def cacheBypass = \[\]/);
 });
+
+test("puts the cache's token-free /cached view in front, from COO_MAVEN_URL alone", () => {
+  const guh = scratch();
+  run(guh, { COO_MAVEN_URL: "https://cache.example/" });
+  const init = initOf(guh);
+  // Still no host baked in: the view hangs off COO_MAVEN_URL, read when Gradle runs.
+  assert.doesNotMatch(init, /cache\.example|maven\.coo\.ee/);
+  assert.match(init, /def cachedBase = cacheBase \? "\$\{cacheBase\}\/cached" : ''/);
+  assert.match(init, /envOf\('COO_MAVEN_CACHED'\)/);
+  // Probed once per build (shared by included builds), with short timeouts, expecting exactly a 404.
+  assert.match(init, /extra\.has\('cooeeMavenCachedUsable'\)/);
+  assert.match(init, /c\.connectTimeout = 3000/);
+  assert.match(init, /c\.readTimeout = 3000/);
+  assert.match(init, /usable = c\.responseCode == 404/);
+  assert.match(init, /gradle\.startParameter\.offline/);
+  // Releases only, the bypass modules excluded, and kept ahead of everything, the GCS mirror included.
+  assert.match(init, /mc\.releasesOnly\(\)/);
+  assert.match(init, /mc\.excludeModule\(g, n\)/);
+  assert.match(init, /m\.url = "\$\{cachedBase\}\/\$\{path\}"/);
+  assert.match(init, /addCached\(repos, cachedPath\)\n\s*frontCached\(repos\)/);
+  // Only for handlers that declare Central, Google Maven or the portal: read before routing rewrites the URL.
+  assert.match(init, /def cachedPath = isCached\(r\) \? null : cachePaths\[hostOf\(r\)\]/);
+});
+

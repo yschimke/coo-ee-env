@@ -36,7 +36,7 @@ want_host maven-central.storage-download.googleapis.com "Google's Maven Central 
 # host is whatever COO_MAVEN_URL names; nothing here hard-codes one.
 if [[ -n "${COO_MAVEN_URL:-}" ]]; then
   _cooee_cache_host="${COO_MAVEN_URL#*://}"; _cooee_cache_host="${_cooee_cache_host%%[/:]*}"
-  [[ -n "$_cooee_cache_host" ]] && want_host "$_cooee_cache_host" "the private Maven cache COO_MAVEN_URL names, which the Gradle init script resolves Central, Google Maven and the plugin portal through when COO_MAVEN_USER/COO_MAVEN_TOKEN are set"
+  [[ -n "$_cooee_cache_host" ]] && want_host "$_cooee_cache_host" "the private Maven cache COO_MAVEN_URL names: the Gradle init script tries its token-free <base>/cached view first, and with COO_MAVEN_USER/COO_MAVEN_TOKEN set also resolves Central, Google Maven and the plugin portal through it"
   unset _cooee_cache_host
 fi
 want_host api.foojay.io        "Java distro metadata for Gradle toolchains"
@@ -530,6 +530,16 @@ cooee_gradle_props_fastpath() {
 #     not added, since the cache already absorbs Central's rate limit. Other
 #     repositories (jitpack, …) stay direct. With any of the three unset, the build
 #     is exactly as above.
+#   * The cache's token-free view, <COO_MAVEN_URL>/cached, which needs COO_MAVEN_URL
+#     alone. It answers only with files the cache already stores, or 404 — never a
+#     fetch, never a 5xx, a POM only beside its jar, never maven-metadata.xml — and
+#     Gradle moves on to its next repository on a 404 (it fails on a 5xx, a hang,
+#     or a POM whose jar 404s). So it goes in front of every handler that declares
+#     Central, Google Maven or the plugin portal, ahead of the GCS mirror and of
+#     the token routing, and can only help: whatever these builds already use is
+#     served from the cache's disk, everything else falls through. It is added
+#     only after a 3s probe sees it answer, once per build. COO_MAVEN_CACHED=false
+#     turns it off.
 #   * Modules the cache won't serve, COOEE_MAVEN_CACHE_BYPASS (group:module, comma
 #     separated; default the 220 MB Kotlin/Native toolchain), skip it. The cache
 #     answers their POM but 404s the artifact, and Gradle never asks a second
@@ -601,6 +611,8 @@ def googleOnly = ['androidx']
 // Maven, so a lookup a 429 would fail never leaves for a host that would 404 it.
 def googleHosted = ['androidx', 'com.android', 'com.google.android.gms',
                     'com.google.android.material', 'com.google.firebase']
+// What the cache's Google Maven view is asked for.
+def googleGroups = ['androidx', 'com.android', 'com.google']
 
 // A private Maven cache, configured by the environment at build time: COO_MAVEN_URL (its base URL),
 // COO_MAVEN_USER and COO_MAVEN_TOKEN. Only with all three set do the build's own Central, Google
@@ -641,6 +653,57 @@ def addBypass = { RepositoryHandler repos ->
     b.content { c -> cacheBypass.each { m -> def (g, n) = m.tokenize(':'); c.includeModule(g, n) } }
   }
 }
+// The cache's token-free view, <COO_MAVEN_URL>/cached: what it already stores, answered only with
+// stored files or 404s (never a fetch, never a 5xx), a POM only beside its jar and never
+// maven-metadata.xml. Gradle falls through to the next repository on a 404, so it goes in front of
+// each handler that declares Central, Google Maven or the plugin portal and can only help. Needs only
+// COO_MAVEN_URL, no token; added once a 3s probe sees it answer (once per build), so an unreachable or
+// hanging host costs at most the probe. COO_MAVEN_CACHED=false turns it off.
+def cachedBase = cacheBase ? "\${cacheBase}/cached" : ''
+def cachedOff = envOf('COO_MAVEN_CACHED').toLowerCase() in ['0', 'false', 'off', 'no']
+def cachedPrefix = 'CooMavenCached-'
+def rootGradle = gradle
+while (rootGradle.parent != null) rootGradle = rootGradle.parent
+def cachedUsable = {
+  if (!cachedBase || cachedOff || gradle.startParameter.offline) return false
+  def extra = rootGradle.extensions.extraProperties
+  if (!extra.has('cooeeMavenCachedUsable')) {
+    def usable = false
+    try {
+      def c = new URL("\${cachedBase}/central/ee/schimke/coo-probe/0/coo-probe-0.pom").openConnection()
+      c.requestMethod = 'HEAD'
+      c.connectTimeout = 3000
+      c.readTimeout = 3000
+      c.instanceFollowRedirects = false
+      usable = c.responseCode == 404
+    } catch (Throwable t) {
+      org.gradle.api.logging.Logging.getLogger('coo.ee/env').info("coo.ee/env: \${cachedBase} unreachable: \${t}")
+    }
+    extra.set('cooeeMavenCachedUsable', usable)
+  }
+  extra.get('cooeeMavenCachedUsable')
+}
+def isCached = { r -> r instanceof MavenArtifactRepository && r.name.startsWith(cachedPrefix) }
+def addCached = { RepositoryHandler repos, String path ->
+  if (repos.findByName(cachedPrefix + path) != null || !cachedUsable()) return
+  def c = repos.maven { m ->
+    m.name = cachedPrefix + path
+    m.url = "\${cachedBase}/\${path}"
+    if (cachedBase.startsWith('http:')) m.allowInsecureProtocol = true
+    m.mavenContent { mc ->
+      mc.releasesOnly()
+      if (path == 'google') googleGroups.each { g -> mc.includeGroupAndSubgroups(g) }
+      if (path != 'google') googleOnly.each { g -> mc.excludeGroupAndSubgroups(g) }
+      cacheBypass.each { mm -> def (g, n) = mm.tokenize(':'); mc.excludeModule(g, n) }
+    }
+  }
+  repos.remove(c)
+  repos.addFirst(c)
+}
+// Ahead of everything, the GCS mirror included, whenever either is added.
+def frontCached = { RepositoryHandler repos ->
+  repos.findAll { r -> isCached(r) }.reverse().each { c -> repos.remove(c); repos.addFirst(c) }
+}
 def isMirror = { r -> r instanceof MavenArtifactRepository && r.name == mirrorName }
 def isCentral = { r -> !isMirror(r) && centralHosts.contains(hostOf(r)) }
 def isGoogle = { r -> googleHosts.contains(hostOf(r)) }
@@ -651,7 +714,7 @@ def exclude = { r, groups -> r.content { c -> groups.each { g -> c.excludeGroupA
 // Repositories already in the handler count too: an init script passed with -I (the compose-preview
 // CLI's, for one) runs before init.d and can add Central to a project's buildscript first.
 def wire = { RepositoryHandler repos ->
-  def handle = { r ->
+  def handleOne = { r ->
     try {
       if (isGoogle(r)) {
         repos.toList().each { o -> if (isFallThrough(o)) exclude(o, googleHosted) }
@@ -669,6 +732,18 @@ def wire = { RepositoryHandler repos ->
     } catch (Throwable t) {
       // A build that resolves straight from Central beats one that won't configure.
       org.gradle.api.logging.Logging.getLogger('coo.ee/env').info("coo.ee/env: Maven mirror not applied: \${t}")
+    }
+  }
+  def handle = { r ->
+    // The upstream this repository stands for, read before handleOne routes it through the cache.
+    def cachedPath = isCached(r) ? null : cachePaths[hostOf(r)]
+    handleOne(r)
+    if (cachedPath == null) return
+    try {
+      addCached(repos, cachedPath)
+      frontCached(repos)
+    } catch (Throwable t) {
+      org.gradle.api.logging.Logging.getLogger('coo.ee/env').info("coo.ee/env: cached view not applied: \${t}")
     }
   }
   // Listen before handling the existing ones, so a mirror added for one of them is handled too.
