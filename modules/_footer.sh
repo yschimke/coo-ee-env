@@ -10,20 +10,19 @@ cooee_already_provisioned() {
   [[ "${COOEE_FORCE:-0}" == 1 ]] && return 1
   [[ -f "$COOEE_STAMP" ]] || return 1
   [[ "$(cat "$COOEE_STAMP" 2>/dev/null)" == "${MODULES[*]:-}" ]] || return 1
+  if [[ -s "$COOEE_REQUEST_FILE" ]]; then
+    [[ $(cat "$COOEE_REQUEST_FILE") == "$(cooee_request_segment)" ]] || return 1
+  fi
   local m
   for m in "${MODULES[@]}"; do
-    if [[ "$m" == base ]]; then
-      command -v nix >/dev/null 2>&1 || return 1
-    else
-      module_present "$m" || return 1
-    fi
+    [[ "$m" == base ]] || module_present "$m" || return 1
   done
   return 0
 }
 
 # Advisory pass: for every requested module, either note that we'll adopt an
 # already-present tool, or — on a provider that ships it built-in — nudge the
-# user to prefer the built-in instead of installing a redundant copy via Nix.
+# user to prefer the built-in instead of installing a redundant copy locally.
 cooee_builtin_pass() {
   local m cmd envvar
   for m in "${MODULES[@]}"; do
@@ -34,15 +33,15 @@ cooee_builtin_pass() {
     # adopt/built-in advice — they always do their own (idempotent) work.
     [[ -z "$cmd" ]] && continue
     if module_present "$m"; then
-      ok "module '$m': '$cmd' already on PATH — adopting ${COOEE_PROVIDER_LABEL}'s build, no Nix install."
+      ok "module '$m': '$cmd' already on PATH — adopting ${COOEE_PROVIDER_LABEL}'s build."
       continue
     fi
     case "$COOEE_PROVIDER" in
       codex)
         if [[ -n "$envvar" ]]; then
-          warn "module '$m': Codex provides this from its base image — prefer it by setting ${envvar} in your Codex environment instead of installing via Nix."
+          warn "module '$m': Codex provides this from its base image — prefer it by setting ${envvar} in your Codex environment."
         else
-          warn "module '$m': Codex's base image may already ship this — prefer the image's version over a Nix install when available."
+          warn "module '$m': Codex's base image may already ship this — prefer the image's version when available."
         fi ;;
       claude|gemini)
         : ;;   # adoption covers the present case; no version selector to point at
@@ -109,14 +108,11 @@ main() {
 
   cooee_builtin_pass
 
-  # Nix is only worth installing if at least one requested module will actually
-  # install (i.e. is not adopted from the environment). If everything is already
-  # provided, base is skipped too.
-  local need_nix=0 m
+  local missing_tools=0 m
   for m in "${MODULES[@]}"; do
     [[ "$m" == base ]] && continue
     if module_present "$m" && [[ "${COOEE_FORCE:-0}" != 1 ]]; then continue; fi
-    need_nix=1
+    missing_tools=1
   done
 
   # Is this request adding to a box an earlier, different request provisioned?
@@ -143,7 +139,7 @@ main() {
 
   # Host preflight only matters when something will actually install — if every
   # requested tool is adopted from the environment, there is nothing to probe.
-  if [[ "$need_nix" == 1 ]]; then
+  if [[ "$missing_tools" == 1 ]]; then
     gha_group "coo.ee: preconditions"
     check_preconditions
     gha_endgroup
@@ -151,39 +147,57 @@ main() {
     ok "Nothing to install — every requested tool is already provided; skipping host preflight."
   fi
 
+  # The URL is canonicalized alphabetically. Execute dependencies first.
+  local -a order=() args=() summary=()
+  local -A failed=()
+  local dep deps state first
+  for first in java node android; do
+    cooee_module_requested "$first" && order+=("$first")
+  done
   for m in "${MODULES[@]}"; do
-    gha_group "coo.ee: module ${m}"
-    log "---- module: ${m} --------------------------------"
-    if [[ "$m" == base ]]; then
-      if [[ "$need_nix" == 1 ]]; then
-        module_base
-      else
-        ok "base: every requested tool is already provided — skipping Nix install."
+    case "$m" in base|java|node|android) continue ;; esac
+    order+=("$m")
+  done
+  for m in "${order[@]}"; do
+    deps=""
+    case "$m" in
+      android) deps=java ;;
+      android-emulator) deps=android ;;
+      compose|android-simulator) deps="java android" ;;
+      playwright) deps=node ;;
+    esac
+    for dep in $deps; do
+      if [[ -n "${failed[$dep]:-}" ]]; then
+        failed[$m]=blocked
+        summary+=("$m blocked by $dep")
+        continue 2
       fi
+    done
+    state=installed
+    if module_present "$m" && [[ ${COOEE_FORCE:-0} != 1 ]]; then state=adopted; fi
+    gha_group "coo.ee: module $m"
+    IFS=, read -r -a args <<< "${_MODULE_PARAMS[$m]:-}"
+    # A conditional function call disables errexit throughout its body.
+    # Wait for a strict subshell instead, then replay its persisted exports.
+    ( set -e; "module_$m" "${args[@]}" ) <&0 &
+    if wait "$!"; then
+      . "$COOEE_PROFILE"
     else
-      # Pass any request params (set_params, injected by the renderer) as args;
-      # each module adopts an existing tool or installs via Nix.
-      if [[ -n "${_MODULE_PARAMS[$m]:-}" ]]; then
-        local -a _args
-        IFS=',' read -r -a _args <<< "${_MODULE_PARAMS[$m]}"
-        "module_${m}" "${_args[@]}"
-      else
-        "module_${m}"
-      fi
+      failed[$m]=failed
+      state=failed
     fi
+    summary+=("$m $state")
     gha_endgroup
   done
+  log "Provisioning summary"
+  printf '  %s\n' "${summary[@]}" >&2
 
   # Post-module finalizers: steps that need the *combined* result of several
   # modules and so can't live inside any one of them. Guarded by declare -F
   # because the rendered script only contains the modules that were requested.
-  # (compose: point JAVA_HOME at a JDK that carries the Compose Desktop GL libs —
-  # needs the JDK the `java` module settled on, and module order isn't fixed.)
-  if declare -F cooee_compose_wrap_render_jdk >/dev/null; then
-    cooee_compose_wrap_render_jdk
+  if [[ -z ${failed[compose]:-} ]] && declare -F cooee_compose_retire_wrapper >/dev/null; then
+    cooee_compose_retire_wrapper
   fi
-  # (android-simulator: point the simulator at the JDK 21 the java module
-  # installs — java runs after android-simulator in module order.)
   if declare -F cooee_android_simulator_java >/dev/null; then
     cooee_android_simulator_java
   fi
@@ -194,6 +208,11 @@ main() {
   # The stamp names every module the box now carries — this run's plus, on an
   # additive run, the earlier request's — in the renderer's canonical order, so
   # the merged hook's next run matches it and takes the fast path.
+  if (( ${#failed[@]} )); then
+    if [[ -f "$COOEE_STAMP" ]]; then : > "$COOEE_STAMP"; fi
+    cooee_restore_java_tool_options
+    die "Incomplete provisioning. See the module summary above."
+  fi
   if [[ "$additive" == 1 && -f "$COOEE_STAMP" ]]; then
     { tr ' ' '\n' < "$COOEE_STAMP"; echo; printf '%s\n' "${MODULES[@]}"; } \
       | awk 'NF && $0 != "base" && !seen[$0]++' | LC_ALL=C sort \
@@ -218,6 +237,6 @@ main() {
   echo
   ok "Environment ready: ${MODULES[*]:-}"
   log "Persisted env -> ${COOEE_PROFILE}"
-  log "Auto-activation installed; new shells/sessions pick it up (opt out: COOEE_NO_ACTIVATE=1)."
+  [[ ${COOEE_NO_ACTIVATE:-0} == 1 ]] || log "Auto-activation installed; new shells/sessions pick it up (opt out: COOEE_NO_ACTIVATE=1)."
 }
 main "$@"

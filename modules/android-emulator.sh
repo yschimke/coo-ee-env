@@ -6,20 +6,11 @@
 #               (it reads this module's params); here we make KVM usable and
 #               record/verify the request.
 #    params   : android-emulator[36] selects the system-image API levels
-#               (also recorded in COOEE_ANDROID_EMULATOR_IMAGES)
-#    hosts    : cache.nixos.org (install)
-#             : dl.google.com (emulator binaries + system images)
-#    implies  : android (adb / ANDROID_HOME) — pulled in automatically
-#  An emulator needs KVM acceleration. When /dev/kvm exists but isn't accessible
-#  (the GitHub-hosted runner case) we apply the documented 99-kvm4all.rules to
-#  grant access; when KVM is absent we warn rather than fail.
-# ===========================================================================
 # coo.ee:implies android
 register_module android-emulator
 provides_tool android-emulator emulator   # adopt an existing emulator binary
 # Pre-approve the emulator runtime for Claude Code sessions.
 provides_perms android-emulator "Bash(emulator:*)"
-need_host cache.nixos.org   "prebuilt emulator dependencies from the Nix cache"
 want_host dl.google.com     "Android emulator binaries and system images"
 
 # Make /dev/kvm usable for the emulator. GitHub-hosted Linux runners ship
@@ -63,10 +54,6 @@ cooee_configure_kvm() {
 }
 
 module_android-emulator() {
-  # (android-emulator[36,wear-33]); default to API 36 when none are given. The
-  # implied `android` module reads these same params and builds the emulator +
-  # matching system images into the SDK, so by the time we run here the emulator
-  # is already installed. Record them for reference / the androidenv flake.
   local -a images=("$@")
   (( ${#images[@]} )) || images=(36)
   add_env COOEE_ANDROID_EMULATOR_IMAGES "${images[*]}"
@@ -83,6 +70,6 @@ module_android-emulator() {
   else
     warn "android-emulator: no 'emulator' on PATH — the adopted SDK may not include"
     warn "it. Re-run with COOEE_FORCE=1 to build a complete SDK (emulator + system"
-    warn "images) via Nix, or add the emulator to your existing SDK."
+    warn "images) locally, or add the emulator to your existing SDK."
   fi
 }

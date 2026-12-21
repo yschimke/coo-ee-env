@@ -1,7 +1,7 @@
 
 # ===========================================================================
 #  module: skills — install agent skills from one or more repos
-#    type     : agent skills (NOT a Nix package) — the first "other kind of
+#    type     : agent skills — the first "other kind of
 #               dependency": clones skill repo(s) and links each skill into
 #               ~/.claude/skills/, plus ~/.agents/skills/ when Codex or Gemini
 #               is on the box (see cooee_skill_dirs), so every agent picks
@@ -9,21 +9,19 @@
 #    params   : skills[owner/repo, owner/repo/<skill>, owner/repo@ref, ...]
 #               a path segment after the repo picks one skill by name;
 #               bare `skills` links every skill in yschimke/skills
-#    software : git (pulled from Nix only if the box doesn't already have it)
-#    hosts    : github.com (clone), cache.nixos.org (git, if absent)
-# ===========================================================================
+#    software : git
 register_module skills
+want_host github.com "Release downloads for missing tools"
+want_host release-assets.githubusercontent.com "Release assets for missing tools"
 need_host github.com      "git clone of the requested skill repo(s)"
-want_host cache.nixos.org "git from the Nix cache, only if git is not already present"
 
 module_skills() {
   local -a sources=("$@")
   (( ${#sources[@]} )) || sources=("yschimke/skills")
 
-  # git is the only hard dependency; grab it from Nix if the box lacks it.
   if ! command -v git >/dev/null 2>&1; then
-    log "git not found; installing via Nix..."
-    nix_ensure git nixpkgs#git --accept-flake-config
+    log "git not found; installing locally..."
+    cooee_install_tool git git
   fi
   command -v git >/dev/null 2>&1 || die "git not on PATH; cannot install skills."
 

@@ -5,7 +5,7 @@ name: prefetch
 # sample Gradle project in examples/gradle-sample, then assert the prefetch
 # downloaded the dependency *artifact* (not just metadata) into the Gradle
 # cache. A second run asserts COOEE_NO_DEPS=1 opts out. This complements
-# render.yml (syntax only) and setup.yml (the Nix install path).
+# render.yml (syntax only) and setup.yml (the installer).
 
 # PRs run on pull_request; push is scoped to main so an open PR's commits
 # don't trigger a second (duplicate) run.
@@ -26,7 +26,7 @@ jobs:
           node-version: 26.15.1
 
       # A JDK for the sample's ./gradlew. The java module adopts this existing
-      # JDK (no Nix install) and then runs the prefetch — the warm-box path.
+      # JDK and then runs the prefetch — the warm-box path.
       - uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin

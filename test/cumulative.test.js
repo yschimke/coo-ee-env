@@ -123,6 +123,8 @@ test("compose counts as present once its skill, CLI and GL libs are in place", (
     if [ "$1" = -v ] && [ "$2" = compose-preview ]; then [ -x "${bin}/compose-preview" ]; return; fi
     builtin command "$@"
   }
+  uname() { echo Linux; }
+  ldconfig() { cat "$HOME/libs"; echo; }
   `;
   const present = (extra = {}) =>
     evalIn("compose", `${onlyFixtureCli}module_present compose && echo yes || echo no`, home, {
@@ -141,7 +143,7 @@ test("compose counts as present once its skill, CLI and GL libs are in place", (
   fs.writeFileSync(path.join(bin, "compose-preview"), "#!/bin/sh\n", { mode: 0o755 });
   assert.equal(present(), "no", "GL libs still missing");
   assert.equal(present({ COOEE_NO_DESKTOP_GL: "1" }), "yes");
-  fs.mkdirSync(path.join(home, ".cache", "coo-ee", "desktop-gl", "lib"), { recursive: true });
+  fs.writeFileSync(path.join(home, "libs"), "libGL.so.1 libX11.so.6 libfontconfig.so.1 libstdc++.so.6 ");
   assert.equal(present(), "yes");
   fs.rmSync(path.join(bin, "compose-preview"));
   assert.equal(present({ COOEE_NO_COMPOSE_CLI: "1" }), "yes", "the CLI can be opted out");

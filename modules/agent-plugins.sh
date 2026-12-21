@@ -1,7 +1,7 @@
 
 # ===========================================================================
 #  module: agent-plugins — the Compose agent plugins, installed into the agent
-#    type     : agent plugins (NOT Nix packages, NOT bare skills): installed from
+#    type     : agent plugins: installed from
 #               a plugin marketplace, by default yschimke/compose-agent-plugins,
 #               through the agent's own plugin CLI.
 #    software : the compose-render, android-simulator, compose-ui-builder and pr-watch agent plugins.
@@ -371,7 +371,10 @@ PY
 cooee_codex_plugin_installed() {  # <plugin>
   local p="$1" name="$COOEE_AGENT_PLUGINS_MARKETPLACE_NAME"
   if command -v codex >/dev/null 2>&1; then
-    codex plugin list </dev/null 2>/dev/null | grep -qF "${p}@${name}"
+    # The catalog includes available plugins with status "not installed".
+    codex plugin list </dev/null 2>/dev/null | awk -v id="$p@$name" '
+      $1 == id && ($2 == "installed" || ($2 == "installed," && $3 == "enabled") || $2 == "enabled") { found=1 }
+      END { exit !found }'
     return
   fi
   local codex_home="${CODEX_HOME:-$HOME/.codex}"
@@ -411,59 +414,117 @@ cooee_codex_cloud_install_plugin() {  # <source_dir> <plugin>
     mkdir -p "$codex_home/.cooee-plugins"
     : > "$codex_home/.cooee-plugins/$p"
     ok "agent-plugins: installed $p into ${codex_home/#$HOME/\~}/ (Codex cloud)."
+  else
+    return 1
   fi
 }
 
 cooee_codex_plugins_install() {  # <plugin> ...
   cooee_agent_present codex || return 0
+  local failed=0
   if ! command -v codex >/dev/null 2>&1; then
     local src_dir p
     if ! src_dir="$(cooee_agent_plugins_fetch_marketplace)"; then
       log "agent-plugins: Codex has no 'codex' CLI on PATH here; add the marketplace with 'codex plugin marketplace add $COOEE_AGENT_PLUGINS_MARKETPLACE'."
-      return 0
+      return 1
     fi
     for p in "$@"; do
-      cooee_codex_cloud_install_plugin "$src_dir" "$p" || true
+      cooee_codex_cloud_install_plugin "$src_dir" "$p" || failed=1
     done
-    return 0
+    return "$failed"
   fi
   local name="$COOEE_AGENT_PLUGINS_MARKETPLACE_NAME" p
   if ! codex plugin marketplace add "$COOEE_AGENT_PLUGINS_MARKETPLACE" </dev/null >/dev/null 2>&1 \
      && ! codex plugin list </dev/null 2>/dev/null | grep -q "@$name"; then
     warn "agent-plugins: 'codex plugin marketplace add $COOEE_AGENT_PLUGINS_MARKETPLACE' failed; enable the plugins from /plugins in Codex."
-    return 0
+    return 1
   fi
   for p in "$@"; do
-    if codex plugin add "$p@$name" </dev/null >/dev/null 2>&1; then
+    cooee_codex_plugin_installed "$p" && continue
+    if codex plugin add "$p@$name" </dev/null >/dev/null && cooee_codex_plugin_installed "$p"; then
       ok "agent-plugins: installed $p@$name (Codex)."
     else
       warn "agent-plugins: 'codex plugin add $p@$name' failed; enable it from /plugins in Codex."
+      failed=1
     fi
   done
+  return "$failed"
 }
 
 # Antigravity: use `agy plugin install` + `enable` when the CLI is present; in
 # cloud VMs (Remote Agents) without `agy`, install each plugin's root
 # `hooks.json` (rewriting plugin-relative `./scripts/...` paths to shell-quoted
-# absolute paths) into `~/.gemini/config/hooks.json` and link its skills into
-# `~/.gemini/config/skills/`.
+# absolute paths) into `~/.gemini/config/hooks.json` and `~/.agents/hooks.json`,
+# link its skills into `~/.gemini/config/skills/` and `~/.agents/skills/`, and
+# install any `rules/AGENTS.md` as a managed block in `~/.gemini/GEMINI.md`.
+# Antigravity Remote discovers `~/.agents/skills/` and `~/.gemini/GEMINI.md`
+# rather than `~/.gemini/config/`.
+cooee_antigravity_hooks_has_plugin() {  # <hooks_file> <plugin>
+  local hooks_file="$1" p="$2"
+  [[ -f "$hooks_file" ]] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$hooks_file" "$p" <<'PY' 2>/dev/null
+import json, sys
+data = json.load(open(sys.argv[1]))
+sys.exit(0 if isinstance(data, dict) and sys.argv[2] in data else 1)
+PY
+    return
+  fi
+  return 1
+}
+
 cooee_antigravity_plugin_installed() {  # <plugin>
   local p="$1"
   if command -v agy >/dev/null 2>&1; then
     agy plugin list </dev/null 2>/dev/null | grep -qE "(^|[[:space:]])${p}([[:space:]]|$)"
     return
   fi
-  local hooks_file="$HOME/.gemini/config/hooks.json"
-  if [[ -f "$hooks_file" ]]; then
-    if command -v python3 >/dev/null 2>&1; then
-      python3 - "$hooks_file" "$p" <<'PY' 2>/dev/null && return 0
-import json, sys
-data = json.load(open(sys.argv[1]))
-sys.exit(0 if isinstance(data, dict) and sys.argv[2] in data else 1)
-PY
-    fi
+  if cooee_antigravity_hooks_has_plugin "$HOME/.gemini/config/hooks.json" "$p" \
+     && cooee_antigravity_hooks_has_plugin "$HOME/.agents/hooks.json" "$p"; then
+    return 0
   fi
-  [[ -d "$HOME/.gemini/config/skills/$p" ]]
+  [[ -d "$HOME/.gemini/config/skills/$p" && -d "$HOME/.agents/skills/$p" ]]
+}
+
+# Write a plugin's rules/AGENTS.md as a delimited managed block into each Gemini
+# context file (normally ~/.gemini/GEMINI.md) so Antigravity Remote loads the
+# plugin's always-on rules even without `agy plugin install`.
+cooee_antigravity_install_plugin_rules() {  # <plugin_dir> <plugin>
+  local plugin_dir="$1" p="$2"
+  local rules_src="$plugin_dir/rules/AGENTS.md"
+  [[ -f "$rules_src" ]] || return 1
+  local mark_start="<!-- coo.ee/env:plugin-${p}:start -->"
+  local mark_end="<!-- coo.ee/env:plugin-${p}:end -->"
+  local gemini_name md dir tmp wrote=1
+  while IFS= read -r gemini_name; do
+    [[ -n "$gemini_name" ]] || continue
+    md="$HOME/.gemini/$gemini_name"
+    dir="$(dirname "$md")"
+    mkdir -p "$dir" || continue
+    tmp="$(mktemp "${TMPDIR:-/tmp}/cooee-plugin-rules.XXXXXX")" || continue
+    if [[ -f "$md" ]]; then
+      if ! awk -v s="$mark_start" -v e="$mark_end" '
+            $0 == s { skip = 1; next }
+            skip    { if ($0 == e) skip = 0; next }
+            { print }' "$md" > "$tmp"; then
+        rm -f "$tmp"
+        continue
+      fi
+      printf '%s\n' "$(cat "$tmp")" > "$tmp.trim" && mv "$tmp.trim" "$tmp"
+      [[ -s "$tmp" ]] && printf '\n' >> "$tmp"
+    fi
+    {
+      printf '%s\n' "$mark_start"
+      cat "$rules_src"
+      printf '\n%s\n' "$mark_end"
+    } >> "$tmp"
+    if mv "$tmp" "$md"; then
+      wrote=0
+    else
+      rm -f "$tmp"
+    fi
+  done < <(cooee_gemini_context_files)
+  return "$wrote"
 }
 
 cooee_antigravity_cloud_install_plugin() {  # <source_dir> <plugin>
@@ -478,14 +539,22 @@ cooee_antigravity_cloud_install_plugin() {  # <source_dir> <plugin>
 
   if [[ -f "$plugin_dir/hooks.json" ]]; then
     cooee_agent_plugins_merge_hooks antigravity "$plugin_dir/hooks.json" "$HOME/.gemini/config/hooks.json" "$target_scripts" && installed_any=1
+    cooee_agent_plugins_merge_hooks antigravity "$plugin_dir/hooks.json" "$HOME/.agents/hooks.json" "$target_scripts" && installed_any=1
   fi
 
   if cooee_agent_plugins_link_skills "$plugin_dir" "$p" "$HOME/.gemini/config/skills"; then
     installed_any=1
   fi
+  if cooee_agent_plugins_link_skills "$plugin_dir" "$p" "$HOME/.agents/skills"; then
+    installed_any=1
+  fi
+
+  if cooee_antigravity_install_plugin_rules "$plugin_dir" "$p"; then
+    installed_any=1
+  fi
 
   if (( installed_any )); then
-    ok "agent-plugins: installed $p into ~/.gemini/config/ (Antigravity cloud)."
+    ok "agent-plugins: installed $p into ~/.gemini/config/ and ~/.agents/ (Antigravity cloud)."
   fi
 }
 

@@ -54,7 +54,7 @@ test("rules are deduped and sorted, and combine across the module set", () => {
 });
 
 test("tools[...] contributes a permission per installed binary (ripgrep -> rg)", () => {
-  // The binary name is what gets allowlisted, not the nixpkgs attribute:
+  // The binary name is what gets allowlisted, not the registry name:
   // ripgrep installs `rg`, nodePackages.prettier installs `prettier`. (base
   // also contributes its environment-wide MCP defaults; scope this to the
   // Bash toolchain rules the `tools` module is responsible for.)

@@ -3,7 +3,7 @@ name: setup
 # Integration check: render the android,java script and actually run it on a
 # clean runner, then assert the installed environment works. This complements
 # render.yml (which only syntax-checks the rendered output) by exercising the
-# real Nix install, the persisted profile, and the JDK/Android tooling.
+# rootless install, the persisted profile, and the JDK/Android tooling.
 
 # PRs run on pull_request; push is scoped to main so an open PR's commits
 # don't trigger a second (duplicate) run.
@@ -48,8 +48,6 @@ jobs:
           adb --version
           [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME" ]
 
-          echo "== nix =="
-          nix --version
 
           echo "OK: android,java environment is usable from a fresh shell"
 

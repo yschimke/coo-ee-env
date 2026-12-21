@@ -102,7 +102,7 @@ test("re-running with the same identity is a no-op", () => {
   assert.match(r.said, /already Ada Lovelace <ada@example.com>/);
 });
 
-test("the module never pulls in Nix and runs on the fast path", () => {
+test("the module requires no runtime downloads and runs on the fast path", () => {
   assert.match(BODY, /cooee_present_git-identity\(\) \{ return 0; \}/);
   assert.match(BODY, /declare -F cooee_git_identity_apply/);
 });

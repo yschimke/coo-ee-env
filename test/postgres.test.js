@@ -62,7 +62,7 @@ test("server binaries off PATH are found, newest major first or as requested", (
   assert.equal(
     run("postgres", "set_params postgres 17; cooee_present_postgres && echo yes || echo no", env),
     "no",
-    "a requested major the box lacks is not present (so Nix installs it)",
+    "a requested major the box lacks is not present (so it can be installed)",
   );
 });
 
@@ -88,6 +88,9 @@ test("postgres pre-approves the client tools", () => {
 // the module runs the server as the `postgres` OS user, which can't reach a
 // root-owned temp dir — so this only runs unprivileged (CI runners, laptops).
 const realBin = (() => {
+  const onPath = process.env.PATH.split(path.delimiter).find(dir =>
+    ["pg_ctl", "initdb", "psql"].every(tool => fs.existsSync(path.join(dir, tool))));
+  if (onPath) return onPath;
   try {
     const out = execFileSync("bash", ["-c", "ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1"], { encoding: "utf8" }).trim();
     return out && fs.existsSync(path.join(out, "initdb")) ? out : "";
@@ -121,4 +124,18 @@ test("a real dev cluster initdbs, starts, restarts and accepts the invoking user
       execFileSync("bash", ["-c", `for d in "${base}"/[0-9]*/; do "${realBin}/pg_ctl" -D "$d" -m immediate stop; done`], { stdio: "ignore" });
     } catch {}
   }
+});
+
+test("root installs server tools outside its private home without changing other tool installs", () => {
+  const out = run("postgres", `
+    id() { echo "$uid"; }
+    cooee_install_tool() { echo "$XDG_DATA_HOME $* $(umask)"; }
+    XDG_DATA_HOME=/private
+    umask 077
+    uid=0
+    cooee_pg_install 16
+    uid=1000
+    cooee_pg_install
+  `);
+  assert.equal(out, "/opt/coo-ee-postgres postgres@16 pg_ctl 0022\n/private postgres@latest pg_ctl 0077");
 });

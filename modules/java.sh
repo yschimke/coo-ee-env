@@ -1,27 +1,16 @@
 
 # ===========================================================================
 #  module: java
-#    software : Temurin JDK (via Nix), JAVA_HOME, JDK TLS fix, plus
+#    software : Temurin JDK, JAVA_HOME, JDK TLS fix, plus
 #               build-brief (the Gradle output reducer) when the checkout
 #               actually builds with Gradle — see the build-brief section below
-#    params   : java[17,21] picks the JDK majors. With no param, defaults to
-#               BOTH 17 and 21 (the LTS majors this fleet builds against — AGP /
-#               Gradle still pin 17 while app code targets 21), plus any distinct
-#               toolchainVersion the project pins in gradle/gradle-daemon-jvm.properties.
-#               Missing majors are installed via Nix; ones the base image already
-#               ships are adopted, so "17 + 21" is cheap when one is present.
-#    hosts    : cache.nixos.org (install)
-#             : Gradle / Maven / toolchain registries (build; used by the
-#               best-effort dependency prefetch, advisory — opt out COOEE_NO_DEPS=1)
-#             : github.com + its release-asset CDN (build-brief; bb.staticvar.dev
-#               is the fallback installer — advisory, opt out COOEE_NO_BUILD_BRIEF=1)
-#  Host set mirrors skills/compose-preview/references/agent-cloud.md.
-# ===========================================================================
+#    params   : java[17,21] picks the JDK majors. Defaults to 17, 21 and the project pin.
 register_module java
+want_host github.com "Release downloads for missing tools"
+want_host release-assets.githubusercontent.com "Release assets for missing tools"
 provides_tool java java   # adopt an existing JDK (warm box or cloud base image)
 # Pre-approve the JVM build toolchain for Claude Code sessions.
 provides_perms java "Bash(./gradlew:*)" "Bash(build-brief:*)" "Bash(gradle:*)" "Bash(java:*)" "Bash(javac:*)" "Bash(kotlin:*)" "Bash(kotlinc:*)" "Bash(mvn:*)"
-need_host cache.nixos.org      "prebuilt Temurin JDK from the Nix cache"
 want_host services.gradle.org  "Gradle distributions (wrapper download; 307-redirects to GitHub releases)"
 want_host github.com           "Gradle distribution redirect target (gradle/gradle-distributions releases) + the build-brief release download (static-var/build-brief)"
 want_host api.github.com       "GitHub release API for JDK/tool provisioning (Adoptium et al. resolve download URLs here; also the build-brief latest-release fallback)"
@@ -92,39 +81,19 @@ cooee_jdk_home_for_major() {
     home="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"
     [[ "$(cooee_jdk_major "$home")" == "$major" ]] && { printf '%s' "$home"; return 0; }
   fi
-  for cand in /usr/lib/jvm/* /opt/jdk* /opt/*jdk* "$HOME"/.sdkman/candidates/java/*; do
+  for cand in "${JAVA_HOME:-/nonexistent}" "$HOME"/.jdks/* /usr/lib/jvm/* /opt/jdk* /opt/*jdk* "$HOME"/.sdkman/candidates/java/*; do
     [[ -x "$cand/bin/java" ]] || continue
     [[ "$(cooee_jdk_major "$cand")" == "$major" ]] && { printf '%s' "$cand"; return 0; }
   done
   return 1
 }
 
-# The store path (JAVA_HOME) of a Nix-installed Temurin JDK of the given major,
-# resolved from the flake ref. Needed because a JDK that isn't the profile's
-# priority-winner has no bin/java in ~/.nix-profile/bin, so cooee_jdk_home_for_major
-# (which scans PATH + on-disk locations) can't see it. Empty (rc 1) on failure.
-cooee_nix_jdk_home() {  # <major>
-  local major="$1" p
-  command -v nix >/dev/null 2>&1 || return 1
-  p=$(nix path-info "nixpkgs#temurin-bin-$major" 2>/dev/null | head -1)
-  [[ -n "$p" && -x "$p/bin/java" ]] && { printf '%s' "$p"; return 0; }
-  return 1
-}
-
-# JAVA_HOME of an installed JDK of the given major, from anywhere: an on-disk /
-# base-image JDK first (cooee_jdk_home_for_major), else the Nix store. Empty (rc1).
 cooee_jdk_home_any() {  # <major>
   local major="$1" h
   h=$(cooee_jdk_home_for_major "$major") && [[ -n "$h" ]] && { printf '%s' "$h"; return 0; }
-  cooee_nix_jdk_home "$major"
+  return 1
 }
 
-# Symlink a JDK into /usr/lib/jvm — a Gradle "Common Linux Location" for toolchain
-# auto-detection, and where agents look for a JDK by major — so a Nix JDK at an
-# unguessable /nix/store path (and the non-active majors, absent from PATH) is
-# discoverable. A JDK already under /usr/lib/jvm (a base image's own) is left as
-# is. Best-effort: warns and skips if the dir isn't writable (needs root).
-# Override the link dir with COOEE_JVM_LINK_DIR.
 cooee_link_jdk_typical() {  # <java_home> <major>
   local home="$1" major="$2"
   [[ -x "$home/bin/java" ]] || return 0
@@ -150,21 +119,15 @@ module_java() {
     log "java: no JDK requested; defaulting to 17 + 21 (plus any project-pinned toolchain)."
   fi
 
+  local requested
+  for requested in "${versions[@]}"; do
+    [[ $requested =~ ^[0-9]+$ ]] || die "Invalid JDK major $requested"
+  done
+
   # Canonicalize: ascending + unique, so the lowest major stays first (it owns
   # java/javac + JAVA_HOME) and a project pinning 17/21 doesn't duplicate.
   mapfile -t versions < <(printf '%s\n' "${versions[@]}" | sort -un)
 
-  # Let the backend decide which of the requested majors it can install: the nix
-  # backend keeps them all (each gets its own --priority below), the devenv
-  # backend keeps only the first (one buildEnv can't hold two colliding JDKs).
-  mapfile -t versions < <(cooee_backend_jdks "${versions[@]}")
-
-  # Ensure every required major is present: adopt one already on the box (the
-  # cloud base image, or a prior run) and install only the MISSING majors via
-  # Nix. Detecting what's already there avoids a redundant ~200MB Temurin fetch
-  # per JDK — which is what makes "default to 17 + 21" cheap when the image
-  # already ships one. COOEE_FORCE=1 reinstalls everything via Nix. (nix_ensure is
-  # itself idempotent, so a Nix JDK the dir-scan can't see is still not re-fetched.)
   local -a to_install=()
   local v home
   for v in "${versions[@]}"; do
@@ -176,35 +139,26 @@ module_java() {
   done
 
   if (( ${#to_install[@]} )); then
-    log "Installing missing Temurin JDK(s) (${to_install[*]}) via Nix..."
-    # Multiple JDKs ship colliding files (e.g. lib/modules), so a single profile
-    # can't hold them at the same priority — `nix profile add` aborts. Give each a
-    # distinct priority (lower wins), ascending from 5 in install order (ascending
-    # by major), so the lowest JDK owns the java/javac symlinks and the rest stay
-    # discoverable by Gradle toolchain resolution.
-    local prio=5
+    log "Installing missing Temurin JDK(s) (${to_install[*]}) locally..."
     for v in "${to_install[@]}"; do
-      nix_ensure "temurin-bin-$v" "nixpkgs#temurin-bin-$v" --accept-flake-config --priority "$prio"
-      prio=$((prio + 1))
+      cooee_install_tool "java@temurin-$v" java
+      home=$(dirname "$(dirname "$(command -v java)")")
+      [[ "$(cooee_jdk_major "$home")" == "$v" ]] || die "Expected JDK $v at $home"
+      mkdir -p "$HOME/.jdks"
+      ln -sfn "$home" "$HOME/.jdks/cooee-$v"
     done
   else
     ok "java: all required JDK(s) (${versions[*]}) already present; nothing to install."
   fi
 
-  # JAVA_HOME -> the lowest required major (the toolchain most repos pin to),
-  # resolved whether it came from the base image or Nix. Fall back to whatever
-  # `java` resolves to if the lowest can't be located (shouldn't happen).
   local jhome; jhome=$(cooee_jdk_home_for_major "${versions[0]}") || jhome=""
   if [[ -z "$jhome" ]]; then
     command -v java >/dev/null 2>&1 || die "java not on PATH after install."
     jhome="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"
   fi
   add_env JAVA_HOME "$jhome"
+  add_env PATH "$jhome/bin:$PATH"
 
-  # Link every provisioned JDK into the conventional /usr/lib/jvm so Gradle
-  # toolchain auto-detection (a "Common Linux Location") and agents find each
-  # major by a guessable path — a Nix JDK otherwise lives only at an unguessable
-  # /nix/store path, and the non-active majors aren't even on PATH. Best-effort.
   local lv lh
   for lv in "${versions[@]}"; do
     if lh=$(cooee_jdk_home_any "$lv") && [[ -n "$lh" ]]; then
@@ -215,7 +169,7 @@ module_java() {
   done
 
   # Cloud fixes (applied once — each sets JAVA_TOOL_OPTIONS, which every JVM
-  # reads, so a single call covers all the JDKs): a Nix JDK ignores the system
+  # reads, so a single call covers all the JDKs): a downloaded JDK ignores the system
   # trust store, so teach the shared truststore the sandbox proxy CA (else Gradle
   # HTTPS fails with PKIX errors); route the JVM through the sandbox proxy (it
   # ignores http(s)_proxy) so the Gradle wrapper/daemon can reach

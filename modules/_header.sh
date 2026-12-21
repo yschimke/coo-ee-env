@@ -139,6 +139,9 @@ cooee_env_file_upsert() {  # cooee_env_file_upsert FILE KEY LINE
 
 add_env() {  # add_env KEY VALUE — export now and persist for later shells
   local key=$1 val=$2
+  if [[ $key == PATH ]]; then
+    val=$(printf '%s' "$val" | tr ':' '\n' | awk 'NF && !seen[$0]++' | paste -sd: -)
+  fi
   export "${key}=${val}"
   printf 'export %s=%q\n' "$key" "$val" >> "$COOEE_PROFILE"
   cooee_env_is_shell_only "$key" && return 0
@@ -721,21 +724,7 @@ cooee_sudo() {
   else return 127; fi
 }
 
-# ---- provisioning backend (resolved at render time) -----------------------
-# The renderer splices in exactly one backend driver fragment right after this
-# header — _backend-nix.sh by default, _backend-devenv.sh for a `?devenv`
-# request. Each defines nix_ensure (install a nixpkgs package) plus the
-# cooee_backend_* hooks the modules and base call, so there is never a runtime
-# `if devenv` branch in the rendered script: only the selected backend's code
-# is present. See modules/_backend-*.sh.
 
-# ---- cloud-specific fixes -------------------------------------------------
-# Sandboxes (Claude Code, etc.) route HTTPS through a TLS-terminating proxy
-# whose CA is trusted in the *system* store. A Nix-provided JDK ships its own
-# read-only cacerts and ignores the system store, so Java/Gradle downloads die
-# with "PKIX path building failed" right after the JDK lands. Fix: make a
-# writable copy of the JDK truststore, import any extra/local CAs, and point
-# Java at the copy. No-op on a laptop with no extra CAs.
 cooee_extra_ca_files() {
   local f
   for f in /usr/local/share/ca-certificates/*.crt \
@@ -759,7 +748,7 @@ cooee_trust_cas_in_jdk() {  # cooee_trust_cas_in_jdk <java_home>
   fi
 
   local store="$HOME/.config/coo-ee/cacerts"
-  install -m 0644 "$src" "$store"          # writable copy (Nix store path is read-only)
+  install -m 0644 "$src" "$store"          # writable copy
   local n=0 crt
   for crt in "${extra[@]}"; do
     n=$((n+1))
@@ -784,19 +773,6 @@ cooee_trust_cas_in_jdk() {  # cooee_trust_cas_in_jdk <java_home>
   ok "JDK now trusts ${#extra[@]} extra CA(s) (JAVA_TOOL_OPTIONS + gradle.properties)."
 }
 
-# Cloud fix, the browser half of the one above: Chromium on Linux (Playwright's,
-# the image's /opt/pw-browsers, a Nix one) ignores SSL_CERT_FILE,
-# NODE_EXTRA_CA_CERTS and the system store alike and trusts only its built-in
-# roots plus the user NSS database at ~/.pki/nssdb. Nothing else puts the proxy
-# CA there (the directory does not even exist until Chromium's first launch), so
-# every HTTPS navigation through the sandbox proxy dies with
-# net::ERR_CERT_AUTHORITY_INVALID while curl to the same URL works. Fix: import
-# each extra CA into that database. A CA file may be a bundle (NODE_EXTRA_CA_CERTS
-# in Claude Code is the whole 100+-cert system bundle) and certutil reads only the
-# first certificate of a file, so split bundles and import every certificate.
-# certutil comes from nixpkgs#nss.tools when it is not on PATH, built without a
-# profile entry since only this function needs it. No-op with no extra CAs; opt
-# out with COOEE_NO_NSS_CA=1.
 cooee_trust_cas_in_nss() {
   [[ "${COOEE_NO_NSS_CA:-0}" == 1 ]] && { log "COOEE_NO_NSS_CA=1: leaving the browser NSS store alone."; return 0; }
   local -a extra
@@ -805,15 +781,8 @@ cooee_trust_cas_in_nss() {
 
   local certutil
   if ! certutil=$(command -v certutil 2>/dev/null); then
-    local nss
-    if command -v nix >/dev/null 2>&1 \
-        && nss=$(nix build --print-out-paths --no-link "$(cooee_nixpkgs_ref)#nss.tools" --accept-flake-config 2>/dev/null) \
-        && [[ -x "${nss%%$'\n'*}/bin/certutil" ]]; then
-      certutil="${nss%%$'\n'*}/bin/certutil"
-    else
-      warn "certutil unavailable (no nixpkgs#nss.tools); Chromium will not trust the proxy CA."
+      warn "certutil unavailable (install NSS tools); Chromium will not trust the proxy CA."
       return 0
-    fi
   fi
 
   local db="$HOME/.pki/nssdb"
@@ -976,7 +945,7 @@ cooee_deps_enabled() { [[ "${COOEE_NO_DEPS:-0}" != 1 ]]; }
 # Modules register themselves (so _footer runs them in order) and declare the
 # hosts they need, each with a human reason used in the remediation banner.
 MODULES=()
-declare -A _HOST_REASON=()   # required to INSTALL — probed, hard-fail if blocked
+declare -A _HOST_REASON=()   # required to INSTALL — probed before installation
 declare -A _WANT_REASON=()   # recommended for BUILDS — advisory only (may be wildcards)
 declare -A _MODULE_PARAMS=() # request params per module (comma-joined), injected by the renderer
 register_module() { MODULES+=("$1"); }
@@ -993,11 +962,6 @@ need_host()       { _HOST_REASON["$1"]="$2"; }   # need_host <host> <reason>
 want_host()       { _WANT_REASON["$1"]="$2"; }   # want_host <host|*.host> <reason>
 set_params()      { _MODULE_PARAMS["$1"]="$2"; } # set_params <module> <comma-joined params>
 
-# ---- provisioning state + cloud built-in awareness ------------------------
-# Each module declares the command that proves its tool is ALREADY present (on
-# a warm box, or shipped by the cloud provider's base image), and — when a
-# provider exposes a first-class version selector — which env var to point the
-# user at so they prefer the built-in over a redundant Nix install.
 declare -A _PROVIDES_CMD=()     # module -> command that resolves when present
 declare -A _BUILTIN_ENVVAR=()   # module -> provider env var that selects it
 provides_tool() {               # provides_tool <module> <command> [provider_env_var]
@@ -1034,12 +998,6 @@ provides_perms() {              # provides_perms <module> <rule> [rule...]
   return 0
 }
 
-# nixpkgs attribute -> the command name it actually puts on PATH, for the cases
-# where they differ. Used to turn a `tools[...]` request into permission rules
-# for the binaries it installs. Anything not listed is assumed to match its
-# nixpkgs leaf name (jq -> jq, fd -> fd, gh -> gh, nodePackages.prettier ->
-# prettier). Keep this to the well-known mismatches — a wrong guess just means
-# one extra permission prompt, never a broken rule.
 declare -A _TOOL_CMD_ALIAS=(
   [ripgrep]=rg
   [fd-find]=fd
@@ -1149,73 +1107,11 @@ cooee_detect_provider() {
     COOEE_PROVIDER=codex;  COOEE_PROVIDER_LABEL="the Codex base image"
   elif [[ -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" || -n "${CLAUDE_ENV_FILE:-}" ]]; then
     COOEE_PROVIDER=claude; COOEE_PROVIDER_LABEL="the Claude Code environment"
-  elif [[ -n "${GEMINI_CLI:-}" || -n "${GOOGLE_CLOUD_AGENT:-}" || -n "${ANTIGRAVITY:-}" ]]; then
+  elif [[ -n "${GEMINI_CLI:-}" || -n "${GOOGLE_CLOUD_AGENT:-}" || -n "${ANTIGRAVITY:-}" || -n "${ANTIGRAVITY_APP_DATA_DIR:-}" || -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]]; then
     COOEE_PROVIDER=gemini; COOEE_PROVIDER_LABEL="the Gemini / Antigravity sandbox"
   fi
 }
 
-# ---- nixpkgs --------------------------------------------------------------
-
-# The nixpkgs flake ref every module builds against.
-#
-# By default this is the registry's `nixpkgs`, which is a *rolling* ref — on a
-# Determinate install it resolves to nixpkgs-weekly or nixpkgs-unstable. That is
-# usually what you want, and occasionally the whole problem: when it lands on a
-# revision the binary cache has not finished building, nothing substitutes and
-# Nix compiles the closure from source. The visible symptom is bewildering —
-# `bash-5.3p15.drv` failing to build during an *Android SDK* provision — and it
-# has nothing to do with the SDK, dl.google.com, or the requested build-tools.
-#
-# COOEE_NIXPKGS_REF pins a way out without waiting for a code change, e.g.
-#   COOEE_NIXPKGS_REF=github:NixOS/nixpkgs/nixos-25.05
-cooee_nixpkgs_ref() { printf '%s' "${COOEE_NIXPKGS_REF:-nixpkgs}"; }
-
-# Log which revision that ref actually resolved to, once per run.
-#
-# This is the first fact anyone needs when a Nix build fails and the last one
-# they can get after the fact: a rolling ref means two sessions an hour apart
-# build different package sets, and nothing in a failure log says which.
-cooee_nixpkgs_note_revision() {
-  [[ -n "${_COOEE_NIXPKGS_NOTED:-}" ]] && return 0
-  _COOEE_NIXPKGS_NOTED=1
-  local ref rev
-  ref="$(cooee_nixpkgs_ref)"
-  # `|| true` because this is diagnostics: under `set -euo pipefail` a failing
-  # command substitution takes the whole provisioning run with it, and "we could
-  # not name the revision" must never be the thing that stops a working build.
-  rev="$(nix flake metadata "$ref" 2>/dev/null | sed -n 's/^ *Revision: *//p' | head -1)" || true
-  if [[ -n "$rev" ]]; then
-    log "nixpkgs: $ref -> $rev"
-  else
-    log "nixpkgs: $ref (revision could not be resolved)"
-  fi
-}
-
-# One line for a failure message, naming the ref and the escape hatch.
-cooee_nixpkgs_hint() {
-  printf '%s' "Built against nixpkgs ref '$(cooee_nixpkgs_ref)'. If the failure is a *source \
-build* of something unrelated (bash, glibc, ncurses), that ref resolved to a revision \
-cache.nixos.org has not built yet — pin a cached one with \
-COOEE_NIXPKGS_REF=github:NixOS/nixpkgs/nixos-25.05 (or any known-good rev) and re-run."
-}
-
-# ---- fetching -------------------------------------------------------------
-
-# Download <url> to <dest>, retrying transient failures. Returns non-zero when
-# every attempt failed, leaving the caller to decide between `die` and a warn.
-#
-# Every download in a provisioning run is one 503 away from taking the whole
-# session with it: `curl -f` exits 22 on an HTTP error, the script runs under
-# `set -e`, and the agent harness reports nothing but "Setup script failed with
-# exit code 22". A CDN answering 503 for a few seconds — install.determinate.
-# systems did exactly this — is not a broken environment, it is a retry.
-#
-# Two layers on purpose. curl's own `--retry` handles the sub-second case
-# (connection resets, an immediate 429/5xx) without paying process startup
-# again; the outer loop with growing backoff handles an endpoint that is having
-# a bad half-minute. Bounded at four attempts (~14s of sleeping plus curl's own
-# waits) so a genuinely blocked host still fails fast enough to be diagnosed by
-# the allowlist help above rather than hanging the session.
 cooee_fetch() {  # cooee_fetch URL DEST [ATTEMPTS]
   local url=$1 dest=$2 attempts=${3:-4} i delay=2
   for (( i = 1; i <= attempts; i++ )); do
@@ -1284,7 +1180,7 @@ check_preconditions() {
     if [[ "${COOEE_IGNORE_HOST_CHECK:-0}" == "1" ]]; then
       warn "COOEE_IGNORE_HOST_CHECK=1 set — continuing despite blocked hosts."
     else
-      die "${#missing[@]} required host(s) blocked. Fix the allowlist above, or re-run with COOEE_IGNORE_HOST_CHECK=1 to try anyway."
+      warn "${#missing[@]} hosts failed preflight. Continuing so independent modules can install."
     fi
   else
     ok "All required hosts reachable."
@@ -1307,4 +1203,53 @@ print_recommended_hosts() {
     done
     echo
   } >&2
+}
+
+# Resolve only missing tools. Keep the resolver private and never activate
+# repository-local configuration or change the user's global tool versions.
+cooee_install_tool() {
+  local spec=$1 cmd=$2 root="${XDG_DATA_HOME:-$HOME/.local/share}/coo-ee"
+  local version=2026.12.14 platform digest dir tmp bin
+  local resolver="$root/mise-$version"
+  [[ "$cmd" =~ ^[[:alnum:]_.+-]+$ ]] || return 1
+  if [[ ! -x "$resolver" ]]; then
+    case "$(uname -s)-$(uname -m)" in
+      Linux-x86_64) platform=linux-x64; digest=96d3df4db1da424866732d9b0c1b7341b9ecc7b8e683268b301369e7bd8321a3 ;;
+      Linux-aarch64|Linux-arm64) platform=linux-arm64; digest=c89d1af453f34a5042d274ea84bba4a4ac31f26ef129f1c7ce0a0d86dbb1e648 ;;
+      Darwin-x86_64) platform=macos-x64; digest=14556265f847538d9a0a5a3c40fc2f70e7802a94ce2e69fa3bee7bfaf11d2afd ;;
+      Darwin-arm64) platform=macos-arm64; digest=57ee48b83441b48cecab84b88037f114621befa97ec0b67eba05d10a63155548 ;;
+      *) warn "No installer for $(uname -sm), provide $cmd on PATH"; return 1 ;;
+    esac
+    mkdir -p "$root" || return 1
+    tmp=$(mktemp -d "$root/download.XXXXXX") || return 1
+    (
+      cd "$tmp" || exit 1
+      cooee_fetch "https://github.com/jdx/mise/releases/download/v$version/mise-v$version-$platform.tar.gz" mise.tar.gz || exit 1
+      cooee_verify_sha256 mise.tar.gz "$digest" || exit 1
+      tar xzf mise.tar.gz mise/bin/mise && mv mise/bin/mise "$resolver"
+    ) || { warn "Unable to install mise for $spec"; return 1; }
+    rm -rf "$tmp"
+  fi
+  # Always specify a version to avoid changing project configuration.
+  [[ "$spec" == *@* ]] || spec+=@latest
+  dir=$(
+    cd "$root" || exit 1
+    export MISE_DATA_DIR="$root/tools" MISE_CONFIG_DIR="$root/config" MISE_NO_CONFIG=1
+    "$resolver" install "$spec" >&2 && "$resolver" where "$spec"
+  ) || return 1
+  bin="$dir/bin"
+  [[ -x "$bin/$cmd" ]] || bin="$dir/.mise-bins"
+  [[ -x "$bin/$cmd" ]] || bin="$dir"
+  [[ -f "$bin/$cmd" && -x "$bin/$cmd" ]] || { warn "$spec did not provide $cmd in $dir"; return 1; }
+  add_env PATH "$bin:$PATH"
+}
+
+cooee_verify_sha256() {
+  local sum
+  if command -v sha256sum >/dev/null; then
+    sum=$(sha256sum "$1") || return 1
+  else
+    sum=$(shasum -a 256 "$1") || return 1
+  fi
+  [[ "${sum%% *}" == "$2" ]] || { warn "Checksum mismatch for $1"; return 1; }
 }

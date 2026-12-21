@@ -2,12 +2,12 @@
 //
 // Renders a Dev Container from the same module selection the shell renderer
 // (render.js) uses. The module list, canonical form, and cache key are
-// unchanged; only the output differs (cf. the `?devenv` backend swap).
+// unchanged; only the output differs.
 //
 // Two strategies:
 //   - "thin" (option A): one devcontainer.json whose postCreateCommand runs the
-//     existing `curl … | bash` one-liner, so all provisioning logic (Nix/devenv
-//     backends, host adoption, idempotent repair) is reused verbatim.
+//     existing `curl … | bash` one-liner, so all provisioning logic (
+//     host adoption, idempotent repair) is reused verbatim.
 //   - "image" (option B): a multi-file .devcontainer/ bundle — Dockerfile +
 //     an *enforcing* default-deny egress firewall (init-firewall.sh +
 //     allowed-domains.txt) wired with NET_ADMIN, on top of the thin
@@ -92,10 +92,9 @@ function gatherDomains(entries) {
 
 // The curl one-liner the devcontainer runs to provision (postCreateCommand).
 // Targets the canonical list (minus the implicit base) so it shares the cache
-// key the shell endpoint emits; ?devenv rides along.
-function oneLiner(requested, devenv) {
-  const query = devenv ? "?devenv" : "";
-  return `curl -fsSL ${ONE_LINER_HOST}/${requested.join(",")}${query} | bash`;
+// key the shell endpoint emits.
+function oneLiner(requested) {
+  return `curl -fsSL ${ONE_LINER_HOST}/${requested.join(",")} | bash`;
 }
 
 function jsonError(status, message, allowed, canonical) {
@@ -204,7 +203,6 @@ function validate(segment) {
 // renderDevcontainer(segment, opts) -> { status, contentType, body, canonical,
 //   devcontainer, allowedDomains }
 //   opts.base   — "ubuntu" (default) | "codex": base image by host affinity.
-//   opts.devenv — when true, the one-liner carries ?devenv (devenv.sh backend).
 //   opts.mode   — "apply" (default) | "json" | "image".
 // Because the apply UX is `curl -f … | bash`, a 400 makes curl fail without
 // piping anything to the shell, so a JSON error body is safe for every mode.
@@ -219,7 +217,7 @@ function renderDevcontainer(segment, opts) {
   const label = requested.join(",") || "base";
   const baseImage = pickBase(o.base);
   const domains = gatherDomains(entries);
-  const provision = oneLiner(requested, o.devenv);
+  const provision = oneLiner(requested);
 
   if (mode === "image") {
     // Option B: Dockerfile + enforcing firewall bundle.

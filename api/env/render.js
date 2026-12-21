@@ -47,9 +47,7 @@ function readFragment(name) {
 // quoted in shell); the reason is always double-quoted. Parsing the actual
 // calls — rather than the `# hosts :` header comment — keeps the catalog in
 // lockstep with what the rendered script will probe and print. A call may be
-// indented: a module whose hosts depend on its params (swift[nix] vs the
-// official toolchain) declares each set inside an `if`, and the catalog lists
-// every host the module can need.
+// indented when a host is conditional.
 const HOST_RE = /^[ \t]*(need|want)_host[ \t]+(?:"([^"]+)"|(\S+))[ \t]+"([^"]*)"/gm;
 
 function moduleHosts(name) {
@@ -218,15 +216,8 @@ function shQuote(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
-// render(segment, opts) -> { status, contentType, body, canonical }
-//   opts.devenv — when true (the `?devenv` request flag), the renderer splices
-//   in the devenv.sh backend fragment instead of the default Nix-profile one.
-//   The choice is resolved HERE, at render time: the emitted script carries
-//   only the selected backend's code, with no run-time `if devenv` branches.
-//   The module list (and thus the canonical form / cache key path) is
-//   unaffected; only the query string and the backend fragment differ.
-function render(segment, opts) {
-  const devenv = !!(opts && opts.devenv);
+// render(segment) -> { status, contentType, body, canonical }
+function render(segment) {
   const allowed = allowedModules();
   const { entries, errors } = canonicalize(segment);
   const canonical = entries.map(entryToString);
@@ -257,13 +248,8 @@ function render(segment, opts) {
     };
   }
 
-  // _header (generic helpers) + the chosen backend driver. The backend
-  // fragment defines nix_ensure and the cooee_backend_* hooks the modules call,
-  // so a module fragment is backend-agnostic — only one implementation is ever
-  // spliced in, never both.
   const parts = [
     readFragment("_header"),
-    readFragment(devenv ? "_backend-devenv" : "_backend-nix"),
   ];
 
   // Inject request parameters before the module fragments run. set_params is

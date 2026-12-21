@@ -1,25 +1,13 @@
 # ===========================================================================
 #  module: postgres
 #    software : a running local PostgreSQL server + its client tools
-#    params   : postgres[16] picks the major version; default: the newest the
-#               box already has (e.g. the cloud image's postgresql-16), else the
-#               nixpkgs default
-#    hosts    : cache.nixos.org (install, only when the box has no PostgreSQL)
-#  The server is the part that needs care, not the binaries. A cloud image may
-#  ship PostgreSQL yet leave its bin dir off PATH and the cluster stopped, and
-#  the server refuses to run as root — the usual sandbox user. So this module
-#  owns a dev cluster of its own: initdb'd once (as the `postgres` OS user when
-#  we are root), trust auth on localhost only, superuser roles for both the
-#  invoking user and `postgres`, and started on EVERY run — including the
-#  already-provisioned fast path, because no server process survives a fresh
-#  container. It exports PGHOST/PGPORT (never DATABASE_URL, which Rails would
-#  apply to every environment, test included). See README "PostgreSQL".
-# ===========================================================================
+#    params   : postgres[16] selects a major version.
 register_module postgres
+want_host github.com "Release downloads for missing tools"
+want_host release-assets.githubusercontent.com "Release assets for missing tools"
 provides_tool postgres pg_ctl
 # Pre-approve the client tools a session uses against the local server.
 provides_perms postgres "Bash(psql:*)" "Bash(pg_ctl:*)" "Bash(pg_isready:*)" "Bash(createdb:*)" "Bash(dropdb:*)" "Bash(createuser:*)" "Bash(pg_dump:*)" "Bash(pg_restore:*)"
-need_host cache.nixos.org "PostgreSQL from the Nix cache (only when the box has none)"
 
 COOEE_PG_PORT="${COOEE_PG_PORT:-5432}"
 
@@ -161,27 +149,44 @@ cooee_postgres_start() {  # cooee_postgres_start [bindir]
   ok "postgres ready: PostgreSQL $v on port $COOEE_PG_PORT (PGHOST=$sock; superuser roles: postgres, $(id -un); trust auth on localhost)."
 }
 
+# A separate server account cannot traverse the installing user's private
+# home. Keep executables root-owned and separate from the writable cluster.
+cooee_pg_install() {
+  local spec="postgres@${1:-latest}"
+  if [[ $(id -u) == 0 ]]; then
+    local mask
+    mask=$(umask)
+    umask 022
+    XDG_DATA_HOME=/opt/coo-ee-postgres cooee_install_tool "$spec" pg_ctl
+    umask "$mask"
+  else
+    cooee_install_tool "$spec" pg_ctl
+  fi
+}
+
 module_postgres() {
   local want="${1:-}"; want=${want%%.*}
   local bin; bin=$(cooee_pg_bindir "$want")
   if [[ -z "$bin" && -n "$want" ]] && [[ -n "$(cooee_pg_bindir)" ]]; then
-    warn "postgres: the box's PostgreSQL ($(cooee_pg_bindir)) isn't the requested major $want — installing $want via Nix."
+    warn "postgres: the box's PostgreSQL ($(cooee_pg_bindir)) isn't the requested major $want — installing $want locally."
   fi
   if [[ -n "$bin" && "${COOEE_FORCE:-0}" != 1 ]]; then
     ok "postgres: adopted existing PostgreSQL $("$bin/pg_ctl" --version 2>/dev/null | sed -n 's/.*(PostgreSQL) \([0-9.]*\).*/\1/p') ($bin)."
   else
-    local attr=postgresql
-    [[ -n "$want" ]] && attr="postgresql_${want}"
-    log "Installing PostgreSQL ${want:-(nixpkgs default)} via Nix (nixpkgs#${attr})..."
-    nix_ensure "$attr" "nixpkgs#${attr}" --accept-flake-config
+    cooee_pg_install "$want"
     bin=$(cooee_pg_bindir "$want")
-    [[ -n "$bin" ]] || die "postgres: pg_ctl not on PATH after installing nixpkgs#${attr}."
+    [[ -n "$bin" ]] || die "postgres: pg_ctl not on PATH after installing PostgreSQL."
   fi
   # Debian keeps the server binaries off PATH; the session wants pg_ctl & co.
   # PGHOST/PGPORT point libpq clients (psql, the pg gem, a database.yml with no
   # host) at this server. Deliberately not DATABASE_URL: Rails merges it into
   # whichever environment is running, so the test suite would hit the dev DB.
   local user; user=$(cooee_pg_os_user)
+  if [[ "$user" != "$(id -un)" ]]; then
+    cooee_pg_as "$user" "$bin/pg_ctl" --version >/dev/null &&
+      cooee_pg_as "$user" "$bin/initdb" --version >/dev/null ||
+      die "postgres: $user cannot execute the server tools in $bin"
+  fi
   add_env PATH "$bin:$PATH"
   add_env PGHOST "$(cooee_pg_socket_dir "$user")"
   add_env PGPORT "$COOEE_PG_PORT"

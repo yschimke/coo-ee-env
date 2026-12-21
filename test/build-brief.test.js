@@ -204,9 +204,8 @@ test("the already-provisioned fast path still sets build-brief up", () => {
   const home = tmpdir("cooee-home-");
   fs.mkdirSync(path.join(home, ".config", "coo-ee"), { recursive: true });
   fs.writeFileSync(path.join(home, ".config", "coo-ee", "provisioned"), "base java");
-  // What the fast path checks for: nix (base) and java (java), both present.
   const bin = tmpdir("cooee-bin-");
-  for (const tool of ["nix", "java"]) {
+  for (const tool of ["java"]) {
     fs.writeFileSync(path.join(bin, tool), `#!/bin/sh\necho ${tool}\n`);
     fs.chmodSync(path.join(bin, tool), 0o755);
   }

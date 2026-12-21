@@ -190,10 +190,6 @@
     </div>
     <div class="actions">
       <a id="view" href="#" target="_blank" rel="noopener">View script&nbsp;&#8599;</a>
-      <label class="flag" title="Provision through an ad-hoc devenv.sh environment instead of the default Nix profile">
-        <input type="checkbox" id="devenv" />
-        Use <a href="https://devenv.sh/ad-hoc-developer-environments/" target="_blank" rel="noopener">devenv.sh</a>
-      </label>
       <span class="hint">Some modules take params in <code style="font-family:ui-monospace,monospace">[brackets]</code> — e.g. <code style="font-family:ui-monospace,monospace">java[17,21]</code>.</span>
     </div>
   </section>
@@ -250,7 +246,6 @@
   var cmdText = document.getElementById("cmd-text");
   var copyBtn = document.getElementById("copy");
   var viewLink = document.getElementById("view");
-  var devenvBox = document.getElementById("devenv");
   var hostsEl = document.getElementById("hosts");
   var hostNeedEl = document.getElementById("host-need");
   var hostWantEl = document.getElementById("host-want");
@@ -311,17 +306,6 @@
   function saveTarget(t) { try { localStorage.setItem(TARGET_KEY, t); } catch (_) {} }
   var target = loadTarget();
 
-  // ---- devenv.sh backend toggle ---------------------------------------------
-  // When on, the one-liner requests the script with `?devenv`, which the server
-  // renders with the devenv.sh backend — package provisioning goes through an
-  // ad-hoc devenv environment instead of the default Nix profile. It's a
-  // render-time URL flag, so the pipe target stays a plain `| bash`.
-  var DEVENV_KEY = "cooee.devenv";
-  function loadDevenv() {
-    try { return localStorage.getItem(DEVENV_KEY) === "1"; } catch (_) { return false; }
-  }
-  function saveDevenv(on) { try { localStorage.setItem(DEVENV_KEY, on ? "1" : "0"); } catch (_) {} }
-  var devenv = loadDevenv();
 
   // The devcontainer output target is selected via the target picker (TARGETS
   // above), not a separate toggle — it's an environment you choose, not an
@@ -481,13 +465,13 @@
   }
 
   // Build the query string for a request. The devcontainer target switches the
-  // output to the apply script (?devcontainer); ?devenv rides along on either.
+  // output to the apply script (?devcontainer).
   // `view` swaps the apply script for the raw file (?devcontainer=json).
   function queryFor(view) {
     if (TARGETS[target].dc) {
-      return "?devcontainer" + (view ? "=json" : "") + (devenv ? "&devenv=1" : "");
+      return "?devcontainer" + (view ? "=json" : "");
     }
-    return devenv ? "?devenv=1" : "";
+    return "";
   }
 
   function renderCommand() {
@@ -567,6 +551,8 @@
     }
     hostsEl.classList.remove("empty");
     renderHostList(hostNeedEl, lastHosts.need);
+    document.getElementById("copy-hosts").disabled = !lastHosts.need.length;
+    document.querySelector(".hosts-head .label").textContent = lastHosts.need.length ? "Required hosts" : "No required hosts";
     renderHostList(hostWantEl, lastHosts.want);
     hostWantWrap.hidden = !lastHosts.want.length;
   }
@@ -596,13 +582,6 @@
   });
   renderTarget();
 
-  // Reflect the persisted devenv choice and keep the one-liner in sync with it.
-  devenvBox.checked = devenv;
-  devenvBox.addEventListener("change", function () {
-    devenv = devenvBox.checked;
-    saveDevenv(devenv);
-    renderCommand();
-  });
 
   function renderMenu() {
     var q = search.value.trim().toLowerCase();

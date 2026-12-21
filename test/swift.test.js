@@ -1,7 +1,6 @@
 // Tests for the `swift` module: which hosts each source needs, how the
 // toolchain version is chosen, and the swiftly install path — driven against a
 // stub `swiftly` (no network in the test env), which is where the module's own
-// logic lives. The swift[nix] path is a Nix build and isn't exercised here.
 //
 // Run with: node --test
 const { test } = require("node:test");
@@ -33,20 +32,17 @@ function run(seg, snippet, env = {}) {
 
 const hosts = (seg) => run(seg, `printf '%s\\n' "\${!_HOST_REASON[@]}" | sort`).split("\n");
 
-test("the official toolchain needs swift.org's hosts, swift[nix] does not", () => {
+test("the official toolchain needs swift.org's hosts", () => {
   const official = hosts("swift");
   assert.ok(official.includes("download.swift.org"));
   assert.ok(official.includes("www.swift.org"));
 
-  const nix = hosts("swift[nix]");
-  assert.ok(!nix.includes("download.swift.org"), "swift[nix] must not probe download.swift.org");
-  assert.ok(nix.includes("cache.nixos.org"));
 });
 
 test("the catalog lists every host the module can need, including the indented ones", () => {
   const info = moduleInfo().find((m) => m.name === "swift");
   const need = info.hosts.need.map((h) => h.host);
-  for (const h of ["download.swift.org", "www.swift.org", "cache.nixos.org"]) assert.ok(need.includes(h), h);
+  for (const h of ["download.swift.org", "www.swift.org"]) assert.ok(need.includes(h), h);
   assert.ok(info.hosts.want.some((h) => h.host === "github.com"), "SwiftPM resolves packages from GitHub");
 });
 
@@ -54,7 +50,6 @@ test("version: request param, else .swift-version, else latest", () => {
   const proj = scratch("proj");
   const env = { CLAUDE_PROJECT_DIR: proj };
   assert.equal(run("swift", "cooee_swift_requested_version 6.3", env), "6.3");
-  assert.equal(run("swift", "cooee_swift_requested_version nix", env), "");
   assert.equal(run("swift", "cooee_swift_requested_version", env), "");
 
   fs.writeFileSync(path.join(proj, ".swift-version"), "6.2.1\n");
@@ -171,68 +166,4 @@ test("swift pre-approves the toolchain and participates in recommendations", () 
   for (const rule of ["Bash(swift:*)", "Bash(swiftc:*)", "Bash(swiftly:*)"]) assert.ok(perms.includes(rule), rule);
   const { recommend } = require("../api/env/recommend");
   assert.ok(recommend("swift").recommendations.some((r) => r.spec.includes("swiftlint")));
-});
-
-for (const legacy of [false, true]) {
-  test(`Nix Swift validates a working ${legacy ? "legacy wrapper" : "self-contained SDK"} without leaking its library path`, () => {
-    const home = scratch("nix-swift");
-    const tools = path.join(home, "tools");
-    fs.mkdirSync(tools);
-    fs.writeFileSync(path.join(tools, "swift"), '#!/bin/sh\necho "Swift version 6.2.4"\n', { mode: 0o755 });
-    fs.writeFileSync(path.join(tools, "swiftc"), `#!/usr/bin/env bash
-[[ "$1" == */main.swift && "$2" == -o ]] || exit 1
-grep -q 'import Foundation' "$1" || exit 1
-grep -q 'import Dispatch' "$1" || exit 1
-printf '#!/bin/sh\\necho cooee-swift-ready\\n' > "$3"
-chmod +x "$3"
-`, { mode: 0o755 });
-    const out = run("swift[nix]", `
-nix() {
-  case "$1" in
-    build) mkdir -p "$COOEE_SWIFT_NIX_DIR/toolchain/bin"; cp "$COOEE_TEST_TOOLS/"* "$COOEE_SWIFT_NIX_DIR/toolchain/bin/" ;;
-    print-dev-env) printf '%s\\n' 'export NIX_LDFLAGS="-L /nix/store/test/lib"' ${legacy ? "'export NIX_SWIFTFLAGS_COMPILE=\"-I /nix/store/test/lib/swift\"'" : ""} ;;
-    *) return 1 ;;
-  esac
-}
-module_swift nix
-[[ -z "\${LD_LIBRARY_PATH:-}" ]] || exit 1
-echo session-clean
-`, { HOME: home, COOEE_SWIFT_NIX_DIR: path.join(home, "sdk"), COOEE_TEST_TOOLS: tools, COOEE_FORCE: "1" });
-    assert.match(out, /swift ready \(nixpkgs\): Swift 6\.2\.4/);
-    assert.match(out, /session-clean/);
-    const wrapperEnv = fs.readFileSync(path.join(home, "sdk/env.sh"), "utf8");
-    assert.match(wrapperEnv, /NIX_LDFLAGS/);
-    if (legacy) assert.match(wrapperEnv, /NIX_SWIFTFLAGS_COMPILE/);
-  });
-}
-
-// Outside a Nix build the link also sees the host's /usr/lib/<triple> as an
-// -rpath, which GNU ld searches before a store library's own RUNPATH. On a host
-// with ICU 78 (Ubuntu 26.04) that resolved Foundation's unrenamed Apple ICU
-// (libicuuc.so.78) to the system's renamed one: "undefined reference to
-// `u_errorName'". Each store -L must also be an -rpath-link, searched first.
-test("Nix Swift resolves store libraries' dependencies inside the store (-rpath-link)", () => {
-  const home = scratch("nix-swift-rpath-link");
-  const tools = path.join(home, "tools");
-  fs.mkdirSync(tools);
-  fs.writeFileSync(path.join(tools, "swift"), '#!/bin/sh\necho "Swift version 6.2.4"\n', { mode: 0o755 });
-  fs.writeFileSync(path.join(tools, "swiftc"), `#!/usr/bin/env bash
-printf '#!/bin/sh\\necho cooee-swift-ready\\n' > "$3"; chmod +x "$3"
-`, { mode: 0o755 });
-  const ldflags = "-L/nix/store/aaa-swift-6.2.4/lib -L/nix/store/bbb-ICU-76142.4.7/lib -L/nix/store/aaa-swift-6.2.4/lib -L /nix/store/ccc-glibc/lib -L/usr/lib/x86_64-linux-gnu -rpath /tmp/x/outputs/out/lib";
-  run("swift[nix]", `
-nix() {
-  case "$1" in
-    build) mkdir -p "$COOEE_SWIFT_NIX_DIR/toolchain/bin"; cp "$COOEE_TEST_TOOLS/"* "$COOEE_SWIFT_NIX_DIR/toolchain/bin/" ;;
-    print-dev-env) printf 'export NIX_LDFLAGS=%q\\n' "$COOEE_TEST_LDFLAGS" ;;
-    *) return 1 ;;
-  esac
-}
-module_swift nix
-`, { HOME: home, COOEE_SWIFT_NIX_DIR: path.join(home, "sdk"), COOEE_TEST_TOOLS: tools, COOEE_TEST_LDFLAGS: ldflags, COOEE_FORCE: "1" });
-  const flags = require("child_process").execFileSync("bash", ["-c", '. "$1"; printf %s "$NIX_LDFLAGS"', "_", path.join(home, "sdk/env.sh")], { encoding: "utf8" });
-  const links = [...flags.matchAll(/-rpath-link (\S+)/g)].map((m) => m[1]);
-  assert.deepEqual(links, ["/nix/store/aaa-swift-6.2.4/lib", "/nix/store/bbb-ICU-76142.4.7/lib", "/nix/store/ccc-glibc/lib"]);
-  assert.doesNotMatch(flags, /outputs\/out\/lib/);
-  assert.match(flags, /-L\/usr\/lib\/x86_64-linux-gnu/, "the existing flags are kept");
 });

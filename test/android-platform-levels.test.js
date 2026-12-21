@@ -6,11 +6,6 @@
 // platform instead. A container provisioned "successfully" with the wrong SDK,
 // and the build discovered it much later.
 //
-// nixpkgs androidenv keys platforms exactly as Google publishes them — 34, 35,
-// 36, 36.1, 37.0, 37.1, with no bare 37 — and `checkVersion` throws on a key it
-// doesn't have, so the spelling has to survive the parser verbatim. The
-// end-to-end assertions drive module_android with `nix` stubbed out and read the
-// expression the backend hands it. Run with: node --test
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
@@ -19,9 +14,6 @@ const os = require("node:os");
 const path = require("node:path");
 const { render } = require("../api/env/render");
 
-// A failing install path is expected in some of these: the backend die()s when
-// the stubbed nix "build" fails, and die exits the whole script rather than
-// returning. The output is what we assert on, so keep it either way.
 function evalRendered(seg, snippet, env = {}) {
   const body = render(seg).body.replace(/^main "\$@"$/m, ":");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cooee-andlvl-"));
@@ -38,37 +30,35 @@ function evalRendered(seg, snippet, env = {}) {
   }
 }
 
-// Drive module_android against a stubbed `nix` that records the expression it is
-// given, with SDK discovery forced to miss so the install path runs (the CI box
-// may ship an SDK of its own, which would otherwise be adopted).
 function androidExpr(seg, env = {}) {
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "cooee-nixstub-"));
-  const capture = path.join(bin, "expr.nix");
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "cooee-sdkmanagerstub-"));
+  // The installer prefers the SDK-local executable over PATH. Never call
+  // the runner's real SDK, even when Actions exports both SDK variables.
+  const sdk = path.join(bin, "sdk");
+  const tools = path.join(sdk, "cmdline-tools", "latest", "bin");
+  fs.mkdirSync(tools, { recursive: true });
+  const capture = path.join(bin, "args");
   fs.writeFileSync(
-    path.join(bin, "nix"),
+    path.join(tools, "sdkmanager"),
     `#!/bin/bash
-for ((i=1;i<=$#;i++)); do
-  if [ "\${!i}" = "--expr" ]; then j=$((i+1)); printf '%s\\n' "\${!j}" > ${capture}; fi
-done
-echo "error: stubbed nix" >&2
+printf '%s\\n' "$@" > "${capture}"
 exit 1
 `,
   );
-  fs.chmodSync(path.join(bin, "nix"), 0o755);
+  fs.chmodSync(path.join(tools, "sdkmanager"), 0o755);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cooee-andhome-"));
   const out = evalRendered(
     seg,
     `cooee_sdk_is_complete() { return 1; }
      args=(); [[ -n "\${_MODULE_PARAMS[android]:-}" ]] && IFS="," read -r -a args <<< "\${_MODULE_PARAMS[android]}"
      module_android "\${args[@]}" || true`,
-    { PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, ...env },
+    { ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk, HOME: home, ...env },
   );
-  const expr = fs.existsSync(capture) ? fs.readFileSync(capture, "utf8") : "";
-  const pick = (key) => (expr.match(new RegExp(`${key}\\s*=\\s*\\[([^\\]]*)\\]`)) || [, ""])[1];
+  const expr = fs.readFileSync(capture, "utf8");
   return {
     log: out,
-    platforms: (pick("platformVersions").match(/"[^"]*"/g) || []).map((s) => s.slice(1, -1)),
-    buildTools: (pick("buildToolsVersions").match(/"[^"]*"/g) || []).map((s) => s.slice(1, -1)),
+    platforms: [...expr.matchAll(/platforms;android-(\S+)/g)].map(m => m[1]),
+    buildTools: [...expr.matchAll(/build-tools;(\S+)/g)].map(m => m[1]),
   };
 }
 
@@ -94,9 +84,9 @@ test("a param that names no level is reported, not silently dropped", () => {
   assert.equal(out, "banana 1.2.3");
 });
 
-// --- what androidenv is actually asked for ----------------------------------
+// --- what sdkmanager is actually asked for ----------------------------------
 
-test("android[37.0] asks androidenv for 37.0, not the default platform", () => {
+test("android[37.0] asks sdkmanager for 37.0, not the default platform", () => {
   const { platforms } = androidExpr("android[37.0]");
   assert.deepEqual(platforms, ["37.0"]);
 });
@@ -120,7 +110,7 @@ test("an unrecognized param warns and falls back to the default", () => {
 test("a bare API 37 is flagged as the wrong spelling, but still passed through", () => {
   const { log, platforms } = androidExpr("android[37]");
   assert.match(log, /did you mean 37\.0\?/);
-  assert.deepEqual(platforms, ["37"], "androidenv stays the source of truth on which keys exist");
+  assert.deepEqual(platforms, ["37"], "sdkmanager stays the source of truth on which keys exist");
 });
 
 // --- build-tools ------------------------------------------------------------
