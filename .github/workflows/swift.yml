@@ -1,11 +1,6 @@
 name: swift
 
-# Integration check for the `swift` module, on both install sources: the
-# official swift.org toolchain via swiftly (the default) and nixpkgs'
-# (swift[nix]). The unit tests drive the module against a stub swiftly; this
-# runs the real thing on a runner with open egress, then builds, runs and (for
-# the official toolchain) tests a SwiftPM package with a GitHub dependency
-# from a fresh shell.
+# Install the official Swift toolchain and exercise a SwiftPM package.
 #
 # COOEE_FORCE=1 on the install is deliberate: GitHub's ubuntu runners ship a
 # Swift toolchain, which the module would otherwise adopt, skipping the install.
@@ -30,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        request: ["swift", "swift[nix]"]
+        request: ["swift"]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -91,11 +86,7 @@ jobs:
           EOF
             swift build
             swift run hello --name ci | grep -qx "hello ci"
-            if [[ "${{ matrix.request }}" == "swift[nix]" ]]; then
-              echo "swift[nix]: skipping swift test (nixpkgs ships no libIndexStore)"
-            else
               swift test
-            fi
           '
 
       - name: Verify idempotency — second run short-circuits

@@ -41,16 +41,11 @@ test("?base=codex selects the codex-universal base image", () => {
   assert.equal(dc("node").json.image, BASE_IMAGES.ubuntu);
 });
 
-test("devenv rides along into the one-liner", () => {
-  assert.ok(dc("java", { devenv: true }).json.postCreateCommand.endsWith("/java?devenv | bash"));
-  assert.ok(dc("java").json.postCreateCommand.endsWith("/java | bash"));
-});
 
 test("the firewall allowlist is computed from module need/want hosts", () => {
   const { out, json } = dc("android"); // base + android + android-cli
   const domains = out.allowedDomains;
-  // base installs Nix; android pulls Google's SDK + CLI binary.
-  for (const h of ["cache.nixos.org", "github.com", "dl.google.com", "maven.google.com"]) {
+  for (const h of ["dl.google.com", "maven.google.com"]) {
     assert.ok(domains.includes(h), `expected ${h} in allowlist`);
   }
   // Sorted + deduped, and mirrored into containerEnv for the host's policy.

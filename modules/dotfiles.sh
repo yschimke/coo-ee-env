@@ -1,25 +1,17 @@
 
 # ===========================================================================
 #  module: dotfiles — clone a config repo and apply it to $HOME
-#    type     : git-coordinate dependency (NOT a Nix package) — the same shape
+#    type     : git-coordinate dependency — the same shape
 #               as `skills`: clone owner/repo[@ref] into the coo.ee cache, then
 #               apply it to the home directory.
 #    params   : dotfiles[owner/repo, owner/repo@ref, ...]
 #               required — there is no sensible default repo; bare `dotfiles`
 #               warns with usage and installs nothing
-#    software : git (pulled from Nix only if the box doesn't already have it);
-#               GNU Stow is used when already present, never installed
-#    hosts    : github.com (clone), cache.nixos.org (git, if absent)
-# ===========================================================================
-# Applying dotfiles has no single standard, so the module tries three strategies
-# in order of specificity — see cooee_dotfiles_apply. The one deliberate
-# restriction: a repo-provided install script is NOT run by default. Cloning a
-# coordinate someone typed into a URL and executing its `install.sh` is arbitrary
-# code execution triggered by a request parameter; symlinking is not. Opt in with
-# COOEE_DOTFILES_RUN_INSTALL=1 when the repo is yours.
+#    software : git;
 register_module dotfiles
+want_host github.com "Release downloads for missing tools"
+want_host release-assets.githubusercontent.com "Release assets for missing tools"
 need_host github.com      "git clone of the requested dotfiles repo(s)"
-want_host cache.nixos.org "git from the Nix cache, only if git is not already present"
 
 # Top-level entries never linked into $HOME: repo metadata and documentation,
 # which are about the repo rather than part of the configuration it carries.
@@ -152,10 +144,9 @@ module_dotfiles() {
     return 0
   fi
 
-  # git is the only hard dependency; grab it from Nix if the box lacks it.
   if ! command -v git >/dev/null 2>&1; then
-    log "git not found; installing via Nix..."
-    nix_ensure git nixpkgs#git --accept-flake-config
+    log "git not found; installing locally..."
+    cooee_install_tool git git
   fi
   command -v git >/dev/null 2>&1 || die "git not on PATH; cannot install dotfiles."
 

@@ -40,7 +40,7 @@ function serveStatic(res, file) {
 
 // Hand a dynamic segment to a serverless handler the way Vercel does: the path
 // segment lands on req.query.modules, and any real query-string params (e.g.
-// ?devenv) are merged in alongside it, exactly as the platform presents them.
+// ?devcontainer) are merged in alongside it, exactly as the platform presents them.
 function dispatch(handler, modules, req, res, searchParams) {
   req.query = { modules };
   if (searchParams) for (const [k, v] of searchParams) req.query[k] = v;

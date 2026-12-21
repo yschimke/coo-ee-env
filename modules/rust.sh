@@ -1,16 +1,13 @@
 
 # ===========================================================================
 #  module: rust
-#    software : Rust toolchain — rustc + cargo (via Nix)
-#    hosts    : cache.nixos.org (install)
-#             : crates.io (build, advisory)
-#  Prefer the cloud base image when present (Codex: CODEX_ENV_RUST_VERSION).
-# ===========================================================================
+#    software : Rust toolchain — rustc + cargo
 register_module rust
+want_host github.com "Release downloads for missing tools"
+want_host release-assets.githubusercontent.com "Release assets for missing tools"
 provides_tool rust cargo CODEX_ENV_RUST_VERSION
 # Pre-approve the Rust toolchain for Claude Code sessions.
 provides_perms rust "Bash(cargo:*)" "Bash(rustc:*)" "Bash(rustup:*)" "Bash(rustfmt:*)"
-need_host cache.nixos.org     "prebuilt Rust toolchain from the Nix cache"
 want_host static.crates.io    "crates.io package downloads"
 want_host index.crates.io     "crates.io sparse index"
 
@@ -19,9 +16,8 @@ module_rust() {
     ok "rust: adopted existing $(cargo --version 2>/dev/null) ($(command -v cargo))."
     return 0
   fi
-  log "Installing Rust (rustc + cargo) via Nix..."
-  nix_ensure rustc nixpkgs#rustc --accept-flake-config
-  nix_ensure cargo nixpkgs#cargo --accept-flake-config
+  log "Installing Rust (rustc + cargo) locally..."
+  cooee_install_tool rust rustc
   command -v cargo >/dev/null 2>&1 || die "cargo not on PATH after install."
   ok "rust ready: $(rustc --version 2>/dev/null) / $(cargo --version 2>/dev/null)"
 }

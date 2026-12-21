@@ -2,7 +2,7 @@
 //
 // `curl -f` exits 22 on an HTTP error and the script runs under `set -e`, so a
 // CDN answering 503 for a few seconds used to end the session with nothing but
-// "Setup script failed with exit code 22". install.determinate.systems did
+// "Setup script failed with exit code 22". The download host did
 // exactly that. A transient 5xx is a retry, not a broken environment.
 //
 // The tests drive a fake `curl` on PATH so they exercise the retry loop without
@@ -79,7 +79,7 @@ test("a transient 503 is retried and then succeeds", () => {
   // curl exits 22 on an HTTP error; two bad answers then a good one is exactly
   // the shape of the failure this exists for.
   const { out, calls } = run(
-    `cooee_fetch https://install.determinate.systems/nix "${"$"}{TMPDIR:-/tmp}/nix-installer" 2>/dev/null && echo ok`,
+    `cooee_fetch https://downloads.example.org/tool "${"$"}{TMPDIR:-/tmp}/tool-archive" 2>/dev/null && echo ok`,
     [22, 22, 0],
   );
   assert.equal(out, "ok");
@@ -103,17 +103,6 @@ test("the attempt count is caller-tunable", () => {
   );
   assert.equal(out, "failed");
   assert.equal(calls.length, 2);
-});
-
-test("the Nix installer is fetched to a file, then run — never piped into sh", () => {
-  // A `curl | sh` cannot be retried and cannot fail cleanly: a transfer that
-  // dies mid-stream has already fed a truncated installer to a running shell.
-  const body = render("base").body;
-  assert.ok(body.includes("cooee_fetch https://install.determinate.systems/nix"));
-  assert.ok(
-    !/install\.determinate\.systems\/nix\s*\\?\s*\n?\s*\|\s*sh/.test(body),
-    "the installer must not be piped straight into sh",
-  );
 });
 
 test("the Android CLI download is retried too", () => {

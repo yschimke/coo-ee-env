@@ -1,41 +1,13 @@
 
 # ===========================================================================
 #  module: android
-#    software : full Android SDK (Nix androidenv; under ?devenv, devenv's native
-#               android integration over the same androidenv) — platform-tools
-#               (adb), cmdline-tools, the requested platforms + build-tools (and,
-#               when android-emulator is also requested, the emulator + system
-#               images). Because Nix builds it at a read-only, unguessable
-#               /nix/store path with the command-line tools under a versioned
-#               dir (no cmdline-tools/latest), a conventional symlink view is
-#               published at /opt/android-sdk (else ~/Android/Sdk) with a
-#               cmdline-tools/latest alias; ANDROID_HOME / ANDROID_SDK_ROOT point
-#               at THAT, and (for a Gradle project rooted here) sdk.dir is pinned
-#               in local.properties so AGP finds the SDK even when the env vars
-#               don't reach the build — and so agents probing conventional paths
-#               or running sdkmanager/avdmanager just work.
+#    software : Android SDK via Google command-line tools and sdkmanager
 #    params   : android[36] selects the platform API level(s) to install
-#               (e.g. android[30,36,wear-33]); bare `android` installs the
-#               default (API 36). A level is NN or NN.M — API 37+ ships only
-#               under a minor-versioned id, so it is android[37.0], not
-#               android[37] (nixpkgs androidenv has no bare `37` key). An
-#               unrecognized param is reported, never silently dropped.
-#    hosts    : cache.nixos.org (install), dl.google.com (SDK component sources)
-#             : Google / JetBrains / fonts registries (build, advisory)
-#  Host set mirrors skills/compose-preview/references/agent-cloud.md.
-#  Assumes `java` is also requested (Android builds need a JDK).
-#
-#  Pulls in `android-cli` automatically — Google's official Android CLI agent
-#  tool (the `android` command) — so any box with the SDK also has the
-#  agent-first CLI on PATH. The CLI is a lightweight standalone binary and does
-#  not pull the SDK back; request `android-cli` on its own for just the tool.
-# ===========================================================================
 # coo.ee:implies android-cli
 register_module android
 provides_tool android adb   # adopt a complete existing SDK (adb on PATH, or discovered on disk)
 # Pre-approve the Android SDK command-line tools for Claude Code sessions.
 provides_perms android "Bash(adb:*)" "Bash(sdkmanager:*)" "Bash(avdmanager:*)"
-need_host cache.nixos.org        "prebuilt androidenv dependencies from the Nix cache"
 want_host dl.google.com          "Android SDK components (platforms, build-tools, system images)"
 want_host maven.google.com       "AndroidX / AGP artifacts"
 want_host androidx.dev            "AndroidX snapshot builds (androidx.dev/snapshots)"
@@ -55,21 +27,6 @@ COOEE_ANDROID_DEFAULT_PLATFORM="${COOEE_ANDROID_DEFAULT_PLATFORM:-36}"
 COOEE_ANDROID_BUILD_TOOLS_PINNED="${COOEE_ANDROID_BUILD_TOOLS:+1}"
 COOEE_ANDROID_BUILD_TOOLS="${COOEE_ANDROID_BUILD_TOOLS:-36.0.0}"
 
-# Map request params (e.g. 30, 37.0, wear-33) to platform API levels, deduped in
-# input order. A `wear-NN` param contributes level NN (the wear system image type
-# is added separately). Anything that isn't a level is dropped — and reported by
-# cooee_android_unknown_params, because a silently dropped level is how you get a
-# container that provisions "successfully" with the wrong SDK.
-#
-# A level is `NN` or `NN.M`. The minor form is not cosmetic: from API 37 on,
-# Google ships platforms *only* under a minor-versioned id, and nixpkgs
-# androidenv keys them exactly as Google does — `36`, `36.1`, `37.0`, `37.1`,
-# with no bare `37`. So `android[37]` asks androidenv for a key that does not
-# exist (it throws "The version 37 is missing in package platforms") and
-# `android[37.0]` is the spelling that resolves. Levels are passed through
-# verbatim for that reason; the SDK lays each one out at
-# platforms/android-<level> (repo.json's own path), so the probe below matches
-# without translation.
 cooee_android_levels() {  # cooee_android_levels <param>...
   local p lvl seen=" "
   for p in "$@"; do
@@ -125,17 +82,12 @@ cooee_sdk_is_complete() {  # cooee_sdk_is_complete <sdk dir>
   && [[ -d "$s/build-tools" ]] && compgen -G "$s/build-tools/*"    >/dev/null 2>&1
 }
 
-# Locate a complete SDK already on the box, echoing its path (nothing on miss).
-# An explicit pointer wins and *suppresses* probing: when ANDROID_HOME /
-# ANDROID_SDK_ROOT is set we consider only that location — adopt it if complete,
-# otherwise install — and never second-guess an explicit choice by hunting
-# elsewhere (this is what lets an emptied ANDROID_HOME force the Nix build path).
-# When neither is set we recover an SDK the image shipped but never exported:
-# adb's own tree first, then the conventional install locations. Discovery does
-# NOT require adb on PATH — an image shipping the SDK without exporting anything
-# is precisely the case this rescues.
 cooee_android_discover_sdk() {
   local c adb_path
+  if [[ -f local.properties && -z "${ANDROID_HOME:-}${ANDROID_SDK_ROOT:-}" ]]; then
+    c=$(sed -n "s/^sdk.dir=//p" local.properties | head -1)
+    cooee_sdk_is_complete "$c" && { printf "%s" "$c"; return 0; }
+  fi
   if [[ -n "${ANDROID_HOME:-}" || -n "${ANDROID_SDK_ROOT:-}" ]]; then
     c="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
     cooee_sdk_is_complete "$c" && { printf '%s\n' "$c"; return 0; }
@@ -152,29 +104,10 @@ cooee_android_discover_sdk() {
   return 1
 }
 
-# Presence hook for the framework (module_present): android counts as already
-# provided not only when adb is on PATH, but whenever a complete SDK can be
-# discovered on disk — so a box that ships the SDK isn't forced through a
-# redundant Nix install / host preflight just because nothing exported it yet.
 cooee_present_android() {
   command -v adb >/dev/null 2>&1 || cooee_android_discover_sdk >/dev/null 2>&1
 }
 
-# Pin the SDK location in local.properties for every Gradle build across the
-# local checkouts. AGP resolves the SDK from local.properties' sdk.dir first, and
-# only then from the ANDROID_HOME / ANDROID_SDK_ROOT env vars. Some harnesses
-# launch `./gradlew` in a shell that never sourced our persisted env, so those
-# vars are absent and the build dies with "SDK location not found"; an explicit
-# sdk.dir makes the SDK findable no matter how the build is started. A cloud
-# session often checks out several repos side by side under the workspace root
-# (the parent of the project dir), and any of them can be — or contain — an
-# Android build; pinning only the one project rooted at the invocation dir leaves
-# the siblings' builds broken. So we discover every Gradle build root across the
-# checkouts (the same multi-checkout shape the java module seeds wrappers for) and
-# pin each. local.properties is machine-specific (the Nix store path is unique to
-# this container) and conventionally gitignored, so we (re)write it on every
-# provision rather than commit it — preserving any other entries already in the
-# file.
 
 # Every Gradle build root across the local checkouts — a directory a `./gradlew`
 # build runs in and where AGP reads local.properties. A build root is identified
@@ -237,24 +170,26 @@ cooee_android_pin_sdk_dir() {  # cooee_android_pin_sdk_dir <sdk dir>
   (( pinned )) || log "android: no Gradle build found in the local checkouts; nothing to pin sdk.dir into."
 }
 
-# Publish a conventional, agent-guessable view of the SDK. Nix's androidenv
-# builds the SDK at a read-only /nix/store/<hash>-androidsdk/… path and lays the
-# command-line tools under a VERSIONED dir (cmdline-tools/<ver>/), with no
-# `latest` alias — so `sdkmanager`/`avdmanager` don't resolve (every tool + our
-# own PATH expect cmdline-tools/latest/bin), and an agent can't guess the hashed
-# store path. Mirror the SDK's entries into a writable conventional location
-# (/opt/android-sdk, else ~/Android/Sdk — both are already in the discovery
-# probe list) with symlinks, add the missing cmdline-tools/latest alias, and echo
-# that path for ANDROID_HOME. So an agent that probes $HOME/Android/Sdk or
-# /opt/android-sdk, or runs cmdline-tools/latest/bin/sdkmanager, just works.
-# Idempotent. An SDK that already has cmdline-tools/latest and isn't in the store
-# (an image's own SDK, or a view from a prior run) is echoed unchanged.
-# Override the publish location with COOEE_ANDROID_SDK_LINK_DIR.
+# A writable SDK view may still point at read-only component directories.
+# Check the nearest existing parent too, before staging command-line tools.
+cooee_android_can_extend() {
+  local root=$1 dir
+  while [[ ! -e "$root" ]]; do
+    [[ ! -L "$root" ]] || return 1
+    root=$(dirname "$root")
+  done
+  [[ -d "$root" && -w "$root" && -x "$root" ]] || return 1
+  for dir in "$1"/{cmdline-tools,platforms,build-tools,platform-tools,emulator,system-images,licenses}; do
+    [[ -e "$dir" || -L "$dir" ]] || continue
+    [[ -d "$dir" && -w "$dir" && -x "$dir" ]] || return 1
+  done
+}
+
 cooee_android_publish_sdk() {  # cooee_android_publish_sdk <sdk dir> -> published dir
   local sdk="$1"
 
   # Already usable + guessable? Leave it.
-  if [[ "$sdk" != /nix/store/* && -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+  if [[ -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
     printf '%s' "$sdk"; return 0
   fi
 
@@ -279,8 +214,6 @@ cooee_android_publish_sdk() {  # cooee_android_publish_sdk <sdk dir> -> publishe
     ln -sfn "$e" "$dest/$name"
   done
 
-  # cmdline-tools/latest -> the tools dir that actually holds sdkmanager (prefer
-  # an existing `latest`, else the sole versioned dir Nix laid down, e.g. 21.0).
   local clt="$sdk/cmdline-tools/latest" sm
   if [[ ! -x "$clt/bin/sdkmanager" ]]; then
     sm=$(find "$sdk/cmdline-tools" -maxdepth 3 -type f -path '*/bin/sdkmanager' 2>/dev/null | head -1)
@@ -317,17 +250,11 @@ module_android() {
     warn "android: ignoring unrecognized platform param(s): ${unknown[*]} — expected an API level like 36, a minor-versioned one like 37.0 (API 37+ ships only as 37.0/37.1), or wear-NN."
   fi
 
-  # A bare major from API 37 on is almost certainly the wrong spelling: Google
-  # publishes those platforms only as NN.M, and androidenv keys them the same
-  # way, so the request would reach Nix and die there ("The version 37 is
-  # missing in package platforms"). Say it here, where the reader can act on it.
-  # Advisory, not a rejection: androidenv stays the source of truth on which
-  # keys exist, and a future bare key would still go through.
   local bare
   for bare in "${levels[@]}"; do
     [[ "$bare" == *.* ]] && continue
     (( bare >= 37 )) 2>/dev/null \
-      && warn "android: platform '$bare' has no bare id in androidenv (API 37+ ships as NN.M) — did you mean ${bare}.0? Continuing as asked; the SDK build will say if it doesn't exist."
+      && warn "android: platform '$bare' has no bare id in the SDK repository (API 37+ ships as NN.M) — did you mean ${bare}.0? Continuing as asked; the SDK build will say if it doesn't exist."
   done
 
   # Does the request also include android-emulator? It runs *after* us (canonical
@@ -355,7 +282,10 @@ module_android() {
     for l in "${levels[@]}"; do
       [[ -d "$sdk/platforms/android-$l" ]] || missing+=("$l")
     done
-    if (( ${#missing[@]} == 0 )); then
+    if [[ -n "$COOEE_ANDROID_BUILD_TOOLS_PINNED" && ! -d "$sdk/build-tools/$COOEE_ANDROID_BUILD_TOOLS" ]]; then
+      missing+=("build-tools;$COOEE_ANDROID_BUILD_TOOLS")
+    fi
+    if (( ${#missing[@]} == 0 && !want_emu )); then
       # Publish a conventional, guessable view (adds cmdline-tools/latest; no-op
       # for an SDK that already has it) and point everything at that.
       local home; home=$(cooee_android_publish_sdk "$sdk")
@@ -366,23 +296,14 @@ module_android() {
       # neither the vars nor the tools). Wire platform-tools + cmdline-tools in so
       # adb/sdkmanager resolve here and in every later shell — the missing piece
       # that had the agent complaining about ANDROID_HOME.
-      command -v adb >/dev/null 2>&1 \
-        || add_env PATH "$home/platform-tools:$home/cmdline-tools/latest/bin:$PATH"
+      add_env PATH "$home/platform-tools:$home/cmdline-tools/latest/bin:$PATH"
       cooee_android_pin_sdk_dir "$home"
-      (( ${#params[@]} )) && warn "requested Android platforms: ${params[*]} (already present in $home)."
       ok "android: adopted complete SDK at $home ($(adb --version 2>/dev/null | head -1 || echo adb))."
       return 0
     fi
-    warn "android: existing SDK at $sdk lacks platform(s): ${missing[*]} — installing a complete SDK via Nix."
+    log "android: checking requested SDK components in $sdk with sdkmanager"
   fi
 
-  # Build a complete SDK. The backend decides HOW: the nix backend builds an
-  # androidenv expression directly; the ?devenv backend writes a native `android`
-  # integration into its devenv project and lets devenv build it. Both fetch the
-  # SDK components from dl.google.com (fixed-output derivations) over the Nix
-  # closure from cache.nixos.org, both honor the i686/ncurses5 stub, and both
-  # return the SDK dir (…/libexec/android-sdk) — so everything below is shared.
-  command -v nix >/dev/null 2>&1 || die "android: nix is required to install the SDK but isn't on PATH — re-run with COOEE_FORCE=1 so the base module installs it first."
 
   # Default to one platform when none was requested. The build needs every level
   # that either a platform or a system image targets.
@@ -393,31 +314,66 @@ module_android() {
     [[ " ${all_levels[*]:-} " == *" $l "* ]] || all_levels+=("$l")
   done
 
-  # System image types: Google APIs always, plus Wear OS when a wear-NN platform
-  # was requested. Only consulted when the emulator (hence system images) is
-  # installed, but computed unconditionally so the backend always has them.
+  # System image types: Google APIs always, plus Wear OS for wear-NN requests.
   local -a img_types=(google_apis)
   cooee_android_wants_wear "${params[@]}" && img_types+=(android-wear)
-
-  # Hand the structured, backend-neutral request to the backend hook via the
-  # agreed _COOEE_ANDROID_* globals, then let it provision. The hook sets
-  # COOEE_ANDROID_SDK_DIR (and die()s on failure — called directly, NOT in a
-  # command substitution, so the die exits the whole script rather than a subshell).
-  _COOEE_ANDROID_LEVELS=("${all_levels[@]}")
-  _COOEE_ANDROID_IMG_TYPES=("${img_types[@]}")
-  _COOEE_ANDROID_WANT_EMU=$want_emu
-
-  # Raise the build-tools revision when a requested platform outruns the default
-  # (no-op for an explicit COOEE_ANDROID_BUILD_TOOLS). Set before the log line and
-  # the backend, both of which read the variable.
   COOEE_ANDROID_BUILD_TOOLS=$(cooee_android_build_tools_for "${all_levels[@]}")
 
   log "Installing Android SDK (platforms: ${all_levels[*]}; build-tools ${COOEE_ANDROID_BUILD_TOOLS}$( (( want_emu )) && printf '; emulator + system images' )) ..."
-  cooee_backend_android_sdk
-  sdk="${COOEE_ANDROID_SDK_DIR:-}"
-  [[ -n "$sdk" && -d "$sdk" ]] || die "android: backend did not return a valid SDK dir (got: '${sdk}')."
+  sdk="${sdk:-${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}}"
+  local manager="$sdk/cmdline-tools/latest/bin/sdkmanager" tmp
+  if ! cooee_android_can_extend "$sdk"; then
+    local fallback="${XDG_DATA_HOME:-$HOME/.local/share}/coo-ee/android-sdk"
+    cooee_android_can_extend "$fallback" || die "android: cannot extend $sdk or $fallback"
+    log "android: $sdk is read-only, installing requested packages in $fallback"
+    sdk=$fallback
+    mkdir -p "$sdk"
+    # An existing manager can target another SDK via --sdk_root.
+    if [[ -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+      manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+    fi
+  fi
+  if [[ ! -x "$manager" ]]; then
+    if command -v sdkmanager >/dev/null; then
+      manager=$(command -v sdkmanager)
+    else
+      [[ $(uname -s) == Linux ]] || die "Provide sdkmanager on PATH for $(uname -s)"
+      mkdir -p "$sdk/cmdline-tools"
+      tmp=$(mktemp -d "$sdk/cmdline-tools/download.XXXXXX")
+      cooee_fetch https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip "$tmp/tools.zip"
+      cooee_verify_sha256 "$tmp/tools.zip" 0877a1d048fe4a24efe2eff536ca4223f7adeb58648bb81909d33c446918cfa8
+      unzip -q "$tmp/tools.zip" -d "$tmp"
+      [[ ! -e "$sdk/cmdline-tools/latest" ]] || die "Incomplete tools in $sdk/cmdline-tools/latest"
+      mv "$tmp/cmdline-tools" "$sdk/cmdline-tools/latest"
+      rm -rf "$tmp"
+    fi
+  fi
+  local packages=(platform-tools "build-tools;$COOEE_ANDROID_BUILD_TOOLS") kind abi=x86_64
+  if [[ ! -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+    packages+=("cmdline-tools;latest")
+  fi
+  for l in "${all_levels[@]}"; do packages+=("platforms;android-$l"); done
+  if (( want_emu )); then
+    packages+=(emulator)
+    case $(uname -m) in aarch64|arm64) abi=arm64-v8a ;; esac
+    for l in "${img_levels[@]}"; do
+      for kind in "${img_types[@]}"; do
+        packages+=("system-images;android-$l;$kind;$abi")
+      done
+    done
+  fi
+  if [[ ${COOEE_ACCEPT_ANDROID_LICENSES:-0} == 1 ]]; then
+    (set +o pipefail; yes | "$manager" --sdk_root="$sdk" --licenses >/dev/null)
+  fi
+  "$manager" --sdk_root="$sdk" "${packages[@]}" </dev/null
+  for l in "${all_levels[@]}"; do
+    [[ -d "$sdk/platforms/android-$l" ]] || die "Missing Android $l. Check SDK licenses with sdkmanager --licenses."
+  done
 
-  # Publish a conventional, guessable view of the read-only store SDK (symlinks +
+  [[ -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]] ||
+    die "android: missing command-line tools in $sdk after installation"
+
+  # Publish a conventional, guessable view of the SDK (symlinks +
   # a cmdline-tools/latest alias) and point ANDROID_HOME / sdk.dir / PATH at it,
   # so agents that probe $HOME/Android/Sdk or /opt/android-sdk — or run
   # cmdline-tools/latest/bin/sdkmanager — find a working SDK.

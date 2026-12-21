@@ -416,3 +416,29 @@ test("Antigravity cloud install does not mark Codex cloud as already installed",
   });
   assert.match(checkOut, /ABSENT/);
 });
+
+test("Codex distinguishes catalog entries from enabled plugins and verifies installation", () => {
+  const home = tmp("cooee-codex-");
+  const stub = claudeStub(home);
+  const cli = path.join(stub.dir, "codex");
+  fs.writeFileSync(cli, `#!/bin/sh
+case "$2" in
+  list)
+    status="not installed"
+    if test -e "$HOME/installed"; then status="installed, enabled"; fi
+    echo "pr-watch@compose-agent-plugins  $status  1.0"
+    ;;
+  add)
+    echo "$3" >> "$HOME/adds"
+    if test -z "$BAD_INSTALL"; then touch "$HOME/installed"; fi
+    ;;
+esac
+`, { mode: 0o755 });
+  const install = (extra = {}) => run("agent-plugins[pr-watch]", home, stub.dir,
+    { COOEE_AGENTS: "codex", ...extra });
+  assert.throws(() => install({ BAD_INSTALL: "1" }));
+  assert.match(install(), /PRESENT/);
+  assert.match(install(), /PRESENT/);
+  assert.equal(fs.readFileSync(path.join(home, "adds"), "utf8"),
+    "pr-watch@compose-agent-plugins\n".repeat(2));
+});

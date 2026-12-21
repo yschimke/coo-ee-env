@@ -58,25 +58,6 @@ test("params inject a set_params line; param-less requests stay clean", () => {
   assert.ok(!render("java,android").body.includes("set_params java"));
 });
 
-test("?devenv splices the devenv backend; default splices the nix backend", () => {
-  // The backend is resolved at render time, so the script carries exactly one
-  // driver fragment and never a runtime `if devenv` branch.
-  const on = render("java[17,21]", { devenv: true }).body;
-  const off = render("java[17,21]").body;
-  const NIX = "BACKEND: nix profile";
-  const DEVENV = "BACKEND: devenv.sh";
-
-  assert.ok(on.includes(DEVENV) && !on.includes(NIX));
-  assert.ok(off.includes(NIX) && !off.includes(DEVENV));
-  // No backend-selection conditional leaks into either rendered script.
-  assert.ok(!on.includes("cooee_devenv_enabled") && !off.includes("cooee_devenv_enabled"));
-  assert.ok(!on.includes("set_backend") && !off.includes("set_backend"));
-
-  // The flag is purely a backend switch — params and the module list are
-  // untouched, so the same set_params still renders and the canonical form matches.
-  assert.ok(on.includes("set_params java '17,21'"));
-  assert.deepEqual(render("java", { devenv: true }).canonical, render("java").canonical);
-});
 
 test("android-emulator implies android (transitively pulled in)", () => {
   // android-emulator -> android -> android-cli, all pulled in transitively.
@@ -99,7 +80,7 @@ test("android pulls in the android-cli tool; android-cli stands alone", () => {
   // Selecting the android SDK auto-installs Google's Android CLI agent tool...
   assert.deepEqual(names("android"), ["base", "android", "android-cli"]);
   // ...but android-cli on its own is a lightweight, single-binary one-liner that
-  // does NOT drag in the heavyweight Nix SDK.
+  // does NOT drag in the heavyweight SDK.
   assert.deepEqual(names("android-cli"), ["base", "android-cli"]);
 
   const byName = Object.fromEntries(moduleInfo().map((m) => [m.name, m]));
@@ -219,37 +200,19 @@ test("agent-plugins stands alone and carries its plugin list as params", () => {
   ]);
 });
 
-test("compose provisions the Compose Desktop native GL libs into a wrapper JDK", () => {
-  // skiko (Compose Desktop's Skia backend) has load-time DT_NEEDED deps the Nix
-  // render JVM's loader can't find in the system /usr/lib; compose builds them
-  // from the Nix cache and gives them to that JVM through a wrapper JDK, whose
-  // bin/java sets LD_LIBRARY_PATH for itself. Not session-wide: the libraries
-  // carry the store's own glibc, and a system-glibc JVM that sees them dies at
-  // dlopen (compose-ai-tools#3690).
+test("compose checks Compose Desktop native libraries", () => {
   const body = render("compose").body;
   assert.ok(body.includes("cooee_compose_desktop_gl"), "defines + calls the desktop GL setup");
-  assert.ok(body.includes("cooee_build_gl_jdk_wrapper"), "builds the GL-aware wrapper JDK");
-  assert.ok(
-    body.includes("cooee_prepend_ld_library_path"),
-    "keeps the LD_LIBRARY_PATH fallback for when the wrapper can't be built",
-  );
   assert.ok(
     body.includes("cooee_unforward_from_harness LD_LIBRARY_PATH"),
     "retires a session-wide LD_LIBRARY_PATH left by an earlier version of this module",
   );
   // The default package set covers every soname skiko links directly.
-  for (const pkg of ["libglvnd", "xorg.libX11", "fontconfig.lib", "stdenv.cc.cc.lib"]) {
+  for (const pkg of ["libGL.so.1", "libX11.so.6", "libfontconfig.so.1", "libstdc++.so.6"]) {
     assert.ok(body.includes(pkg), `default GL package set includes ${pkg}`);
   }
   // Both escape hatches are wired: skip entirely, or adjust the package set.
   assert.ok(body.includes("COOEE_NO_DESKTOP_GL"), "GL provisioning is opt-out-able");
-  assert.ok(body.includes("COOEE_DESKTOP_GL_PACKAGES"), "the GL package set is overridable");
-  // The libs are fetched from the Nix cache, so that host rides into the allowlist.
-  const byName = Object.fromEntries(moduleInfo().map((m) => [m.name, m]));
-  assert.ok(
-    byName["compose"].hosts.want.map((h) => h.host).includes("cache.nixos.org"),
-    "cache.nixos.org is advertised for the GL libs",
-  );
 });
 
 test("skills selects a single skill via a path segment after the repo", () => {
@@ -292,19 +255,16 @@ test("moduleInfo surfaces params and implies for the landing page", () => {
 
 test("moduleInfo surfaces the hosts each module needs and wants", () => {
   const byName = Object.fromEntries(moduleInfo().map((m) => [m.name, m]));
-  // base is required to install Nix itself.
   const baseNeed = byName["base"].hosts.need.map((h) => h.host);
-  assert.ok(baseNeed.includes("cache.nixos.org"));
-  assert.ok(baseNeed.includes("github.com"));
+  assert.deepEqual(baseNeed, []);
   // The bootstrap host (curl|bash source + re-provision hook) is advisory, not
   // a hard requirement, so a COOEE_BASE_URL override can't trip the probe — but
   // it still rides into every allowlist (picker, firewall, containerEnv).
   assert.ok(byName["base"].hosts.want.map((h) => h.host).includes("env.coo.ee"));
   assert.ok(!baseNeed.includes("env.coo.ee"), "bootstrap host is not hard-probed");
-  // java needs the Nix cache and recommends the build registries (advisory).
   assert.deepEqual(
     byName["java"].hosts.need.map((h) => h.host),
-    ["cache.nixos.org"],
+    [],
   );
   const javaWant = byName["java"].hosts.want.map((h) => h.host);
   assert.ok(javaWant.includes("services.gradle.org"));
@@ -324,10 +284,7 @@ test("moduleInfo surfaces the hosts each module needs and wants", () => {
   // Azul Zulu is a Gradle toolchain JDK provider, allowlisted when java is picked.
   assert.ok(javaWant.includes("cdn.azul.com"));
   // Reasons are carried through for the allowlist UI.
-  assert.equal(
-    byName["java"].hosts.need[0].reason,
-    "prebuilt Temurin JDK from the Nix cache",
-  );
+  assert.ok(byName.java.hosts.want.every(h => h.reason));
   // JetBrains hosts are concrete (not a *.jetbrains.com wildcard) so the IP
   // firewall can resolve and enforce them — see devcontainer image mode.
   const androidWant = byName["android"].hosts.want.map((h) => h.host);
@@ -381,14 +338,14 @@ test("java forces a UTF-8 locale + JVM file encoding (sun.jnu.encoding fix)", ()
 test("android discovers and adopts an SDK shipped on disk but never exported", () => {
   const body = render("android").body;
   // Discovery + the presence hook the framework consults to avoid a redundant
-  // Nix install when a complete SDK is already on the box.
+  // SDK install when a complete SDK is already on the box.
   assert.ok(body.includes("cooee_android_discover_sdk"), "defines SDK discovery");
   assert.ok(body.includes("cooee_present_android"), "defines the android presence hook");
   // Probes the conventional install locations an image ships the SDK at.
   assert.ok(body.includes("/opt/android-sdk"), "probes /opt/android-sdk");
   assert.ok(body.includes("/usr/local/lib/android/sdk"), "probes the GitHub-runner SDK path");
   // An explicit pointer is honoured and suppresses probing (so an emptied
-  // ANDROID_HOME still forces the Nix build path the devenv job relies on).
+  // ANDROID_HOME still forces the install path).
   assert.ok(
     body.includes('-n "${ANDROID_HOME:-}" || -n "${ANDROID_SDK_ROOT:-}"'),
     "an explicit ANDROID_HOME/ANDROID_SDK_ROOT suppresses discovery",

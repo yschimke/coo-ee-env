@@ -41,9 +41,9 @@ test.describe("env.coo.ee picker", () => {
     await expect(page).toHaveTitle(/env\.coo\.ee/);
     // Nothing selected => the one-liner provisions just the implicit base.
     await expect(page.locator("#cmd-text")).toHaveText(/curl -fsSL \S+\/base \| bash/);
-    // base always declares the Nix hosts, so the allowlist is shown from the start.
+    // The activation host is advisory.
     await expect(page.locator("#hosts")).not.toHaveClass(/empty/);
-    await expect(page.locator("#host-need li")).not.toHaveCount(0);
+    await expect(page.locator("#host-need li")).toHaveCount(0);
 
     await snap(page, "01-landing");
   });
@@ -77,7 +77,7 @@ test.describe("env.coo.ee picker", () => {
     await expect(page.locator("#cmd-text")).toHaveText(/curl -fsSL -g '\S+\/java\[17,21\]' \| bash/);
     // Selecting java reveals the host allowlist.
     await expect(page.locator("#hosts")).not.toHaveClass(/empty/);
-    await expect(page.locator("#host-need li")).not.toHaveCount(0);
+    await expect(page.locator("#host-want li")).not.toHaveCount(0);
 
     await snap(page, "03-java-selected");
   });
@@ -109,9 +109,9 @@ test.describe("env.coo.ee picker", () => {
 
   test("target selector controls the host copy format", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    await gotoApp(page);
+    await gotoApp(page, "#swift");
 
-    // base alone declares several hosts — enough to tell the formats apart.
+    // Swift needs two distribution hosts.
     await expect(page.locator("#host-need li").nth(1)).toBeVisible();
 
     // Codex's domain allowlist wants one comma-separated line.
@@ -133,31 +133,6 @@ test.describe("env.coo.ee picker", () => {
     expect(claude.split("\n").sort()).toEqual(codex.split(",").sort());
   });
 
-  test("devenv toggle adds the ?devenv render flag to the one-liner", async ({ page }) => {
-    await gotoApp(page);
-
-    // Off by default: plain one-liner, no devenv anywhere.
-    const cmd = page.locator("#cmd-text");
-    await expect(cmd).toHaveText(/\| bash$/);
-    await expect(cmd).not.toContainText("devenv");
-
-    // Toggling on appends ?devenv=1 to the URL (and quotes it, since '?' is a
-    // shell glob); the pipe target stays a plain `| bash`.
-    await page.locator("#devenv").check();
-    await expect(cmd).toHaveText(/curl -fsSL '\S+\?devenv=1' \| bash$/);
-    await expect(page.locator("#view")).toHaveAttribute("href", /\?devenv=1$/);
-
-    // The "View script" URL the UI requests really does carry the flag through.
-    const href = await page.locator("#view").getAttribute("href");
-    const res = await page.request.get(href, { headers: { accept: "text/x-shellscript" } });
-    expect(res.status()).toBe(200);
-    expect(await res.text()).toContain("BACKEND: devenv.sh");
-
-    // Toggling back restores the plain one-liner.
-    await page.locator("#devenv").uncheck();
-    await expect(cmd).toHaveText(/\| bash$/);
-    await expect(cmd).not.toContainText("devenv");
-  });
 
   test("the Devcontainer target emits an apply-script one-liner and previews the file", async ({ page, request }) => {
     await gotoApp(page, "#java,node");

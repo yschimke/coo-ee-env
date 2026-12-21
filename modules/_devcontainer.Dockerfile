@@ -7,7 +7,7 @@
 # toolchain itself is provisioned by postCreateCommand (see devcontainer.json),
 # so it runs as the remote user with a correct PATH. Baking provisioning into a
 # build-cached RUN layer (true per-module layering) is the next iteration — it
-# needs the Nix-store / build-user story validated in a live container.
+# needs the build-user story validated in a live container.
 ARG BASE=mcr.microsoft.com/devcontainers/base:ubuntu
 FROM ${BASE}
 

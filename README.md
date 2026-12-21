@@ -21,76 +21,49 @@ is **live** at [`env.coo.ee`](https://env.coo.ee/java,android) (see
 curl -fsSL https://env.coo.ee/java,android | bash
 ```
 
-## What the script does
+## How provisioning works
 
-1. **Short-circuits if already provisioned.** If a previous run installed
-   exactly this module set and every tool is still on `PATH`, it re-exports the
-   saved environment and exits — no network, no Nix. `COOEE_FORCE=1` forces a
-   re-provision.
-2. **Prefers the cloud provider's built-ins.** It detects the host (Claude
-   Code, Codex, Gemini/Antigravity) and, for each module whose tool is already
-   present, **adopts** it instead of installing a redundant copy. On Codex —
-   whose base image version-selects languages via `CODEX_ENV_*_VERSION` — it
-   warns you to set that variable rather than install through Nix. See
-   [Cloud built-ins](#cloud-built-ins--short-circuit).
-3. **Checks preconditions.** When something does need installing, it verifies
-   `curl`/OS and probes every host the to-be-installed modules need. If any are
-   blocked it prints exactly which hosts to allow and where (Claude Code,
-   Codex, Antigravity / Gemini), then **stops** — no half-installed
-   environment. Override with `COOEE_IGNORE_HOST_CHECK=1`.
-4. **Installs [Nix](https://determinate.systems/)** as the base — only if at
-   least one module actually needs to install. Daemonless when running as root
-   (the usual agent sandbox); when run non-root (e.g. a CI runner) it brings up
-   the `nix-daemon` (via systemd when present, otherwise started directly) so
-   the root-owned store is reachable.
-5. **Installs each remaining module** through Nix (e.g. `java` → Temurin JDK
-   17 + 21, `node` → Node.js 22).
-6. **Persists the environment** to `~/.config/coo-ee/env.sh` and, when running
-   inside a harness, to `$CLAUDE_ENV_FILE` / `$GITHUB_ENV`.
-7. **Activates itself** so the env applies without a manual `source` — see
-   [Auto-activation](#auto-activation) below.
+Run the generated Bash script as the user who will use the tools. It checks
+installed commands, requested versions and known SDK locations first. The
+bootstrap needs Bash 4+, curl and standard Unix tools. It requires no daemon
+or system package manager. Linux is the primary target.
 
-### Idempotent by design
+For missing runtimes and `tools[...]`, the script downloads a pinned
+[mise](https://mise.jdx.dev/) binary from GitHub, verifies its SHA-256 digest
+and installs it under `${XDG_DATA_HOME:-~/.local/share}/coo-ee`. It resolves
+tools in that private directory without changing global version selections.
+Allow GitHub release downloads and the upstream hosts for each requested
+runtime. Some tools require compilers or development headers. Only request
+tools you trust. The plugin-only installer does not bootstrap mise.
 
-Re-running is safe and cheap. A warm box hits the short-circuit and is a pure
-**no-op**; otherwise the base install is skipped when `nix` is already present,
-and packages go through `nix_ensure`, which installs only what's missing and
-treats an already-present package as success — so a partial/cold box is
-**repaired**.
+The script runs prerequisites first. A failed module blocks dependants, while
+independent modules continue. Any failures produce a nonzero exit status and
+prevent recording a successful installation. Source `~/.config/coo-ee/env.sh`
+to use the resulting paths in a new shell.
+
+The previous package backends and their URL flags have been removed. Replace
+package attribute names with mise registry names. Existing external package
+stores and profiles are left in place.
 
 ## Modules
 
-| Module    | Installs                                  | Needs network access to | Cloud built-in selector |
-| --------- | ----------------------------------------- | ----------------------- | ----------------------- |
-| `base`    | Nix (Determinate, daemonless)             | `install.determinate.systems`, `cache.nixos.org`, `channels.nixos.org`, `github.com`, `objects.githubusercontent.com` | — |
-| `java`    | Temurin JDK, `JAVA_HOME`; bare `java` uses the JDK the project pins for Gradle (`toolchainVersion` in `gradle/gradle-daemon-jvm.properties`), else 21 (17 + 21 with `android`); `java[17,21]` to choose. When the request is **for Gradle**, also installs [`build-brief`](#gradle-output-build-brief) (the Gradle output reducer) and writes its usage guide | `cache.nixos.org`; `github.com` + its release-asset CDN for `build-brief` (`bb.staticvar.dev` as fallback) | base-image JDK |
-| `android` | Full SDK via `androidenv`: `platform-tools` (adb), `cmdline-tools`, the requested platform(s) + `build-tools`, `ANDROID_HOME`; `android[30,36,wear-33]` picks the platform API levels (API 37+ ships only minor-versioned, so `android[37.0]`); **implies `android-cli`** (the Android CLI rides along) | `cache.nixos.org`, `dl.google.com`, `maven.google.com` | — |
-| `android-cli` _(hidden)_ | [Google's Android CLI](https://developer.android.com/tools/agents/android-cli) — the agent-first `android` command (scaffold projects, manage AVDs, run Journeys). Downloads the prebuilt binary to `~/.local/bin`, puts it on PATH, and runs `android init` to register its agent skill (opt out with `COOEE_ANDROID_CLI_INIT=0`). Rides along with `android` (which implies it) or installs via its own `/android-cli` one-liner; **not shown in the picker** (it does not pull the Nix SDK back) | `dl.google.com` | — |
-| `android-emulator` | Adds `emulator` + `system-images` to the SDK (via the implied `android` build) and configures `/dev/kvm` access (GitHub `99-kvm4all.rules`); `android-emulator[36,wear-33]` picks the image levels; **implies `android`** | `cache.nixos.org`, `dl.google.com` | — |
-| `node`    | Node.js 22 LTS, npm                       | `cache.nixos.org`, `registry.npmjs.org` | Codex: `CODEX_ENV_NODE_VERSION` |
-| `playwright` | [Playwright agent CLI](https://playwright.dev/agent-cli/introduction) (`@playwright/cli`, the `playwright-cli` binary) via npm + browsers: the box's own (Claude Code's `/opt/pw-browsers`) when present, else from Nix; serves the browser revision the **project's pinned Playwright** expects (downloaded, else aliased — see [Playwright](#playwright)); `playwright[0.1.13]` pins the CLI version; **implies `node`** | `cache.nixos.org` (only without box browsers), `registry.npmjs.org`; `cdn.playwright.dev` advisory (exact builds for a pinned Playwright) | `COOEE_PLAYWRIGHT_ALIAS=0` to never alias |
-| `python`  | CPython 3 + pip                           | `cache.nixos.org`, `pypi.org`, `files.pythonhosted.org` | Codex: `CODEX_ENV_PYTHON_VERSION` |
-| `go`      | Go toolchain, `GOPATH`                    | `cache.nixos.org`, `proxy.golang.org`, `sum.golang.org` | Codex: `CODEX_ENV_GO_VERSION` |
-| `rust`    | `rustc` + `cargo`                         | `cache.nixos.org`, `static.crates.io`, `index.crates.io` | Codex: `CODEX_ENV_RUST_VERSION` |
-| `ruby`    | Ruby + RubyGems + the project's gems (`bundle install`); the version from `ruby[3.4]`, else the project's `.ruby-version` / `.tool-versions` / Gemfile `ruby`, else 3 — adopting a matching Ruby on PATH or in the image's rbenv before installing from Nix; apt-installs headers for native gems (`pg` → `libpq-dev`, `mysql2`, `psych`) — see [Ruby](#ruby-what-ruby-installs) | `cache.nixos.org` (only without a matching Ruby), `rubygems.org`, `index.rubygems.org` | Codex: `CODEX_ENV_RUBY_VERSION` |
-| `postgres` | A **running** local PostgreSQL dev server: adopts the box's server binaries (Debian's `/usr/lib/postgresql/<major>/bin`, off PATH) or installs from Nix; owns a trust-auth cluster on localhost with superuser roles for you and `postgres`; restarted every session; exports `PGHOST`/`PGPORT`; `postgres[16]` picks the major — see [PostgreSQL](#postgresql-what-postgres-runs) | `cache.nixos.org` (only when the box has no PostgreSQL) | `COOEE_PG_PORT`, `COOEE_PG_BASE` |
-| `swift`   | The official swift.org toolchain (`swift`, `swiftc`, SwiftPM, `swift-format`, `sourcekit-lsp`) via [swiftly](https://github.com/swiftlang/swiftly), plus the distro packages it links against; the version comes from `swift[6.3]`, else the project's `.swift-version`, else the latest release. `swift[nix]` installs nixpkgs' much older Swift 5.10.1 instead (build/run only, see [Swift](#swift-what-swift-installs)) | `www.swift.org`, `download.swift.org` (`cache.nixos.org` for `swift[nix]`); builds: `github.com` | Codex: `CODEX_ENV_SWIFT_VERSION` |
-| `compose` | Jetpack Compose `@Preview` rendering: installs the `compose-preview` and `compose-ui-builder` agent skills (render previews to PNG with no emulator; author and export UI Builder designs) and puts the `compose-preview` CLI (and its `compose-render` name) on PATH (`$COMPOSE_PREVIEW_HOME`, default `~/.local/share/compose-preview`, so an MCP host can start `compose-preview mcp serve`), pulls in a JDK + the Android SDK, and provisions the native GL libs (`libGL`/`libX11`/`fontconfig`/`libstdc++`) Compose **Desktop** (skiko/Skia) loads at render time, baked into a wrapper JDK (plus a Gradle init script that retunes each fork's `LD_LIBRARY_PATH` per JDK) rather than the session environment; **implies `java`, `android`, `agent-plugins`, `android-simulator`**, so the Compose agent plugins and the simulator come with it (the plugins' skills then load from the plugins rather than `~/.claude/skills/`) | `github.com`, `cache.nixos.org` (git + the GL libs) | `COOEE_COMPOSE_SKILLS` (space-separated) to change the skills; `COOEE_NO_DESKTOP_GL=1` to skip GL; `COOEE_DESKTOP_GL_PACKAGES` to adjust the set; `COOEE_NO_GRADLE_INIT=1` to skip the init script; `COOEE_AGENT_PLUGINS=none` to keep the plugins out; `COOEE_NO_COMPOSE_MCP=1` to skip fetching the MCP server |
-| `agent-plugins` | The agent plugins from [compose-agent-plugins](https://github.com/yschimke/compose-agent-plugins): `compose-render` (render your previews), `android-simulator` (run whole apps, no emulator), `compose-ui-builder` (the hosted catalogs and UI Builder) and `pr-watch` (PR CI/review watch hooks) by default; `agent-plugins[compose-render,android-simulator]` picks. Claude Code gets them through `claude plugin marketplace add` + `claude plugin install … --scope user` (or, with no `claude` CLI, `extraKnownMarketplaces` + `enabledPlugins` in `~/.claude/settings.json`, which Claude Code installs at startup); Codex, when present, through `codex plugin add`. The plugins bring their MCP servers and skills, not the CLIs those servers run — see [Agent plugins](#agent-plugins) | `github.com`; `preview.coo.ee` advisory (`compose-ui-builder`'s hosted server) | `COOEE_AGENT_PLUGINS` (space-separated, `none`), `COOEE_AGENT_PLUGINS_MARKETPLACE` |
-| `android-simulator` | The [`android-simulator`](https://github.com/yschimke/android-simulator) CLI from its release tarball, through the repo's own installer, under `~/.local/share/android-simulator` with `~/.local/bin` on PATH — `android-simulator mcp serve` is the MCP server the `android-simulator` plugin starts; points `COMPOSE_PREVIEW_SIMULATOR_JAVA` at a JDK 21 (the simulator needs 21, the CLI runs on 17); `android-simulator[1.6.0]` pins a release; **implies `java`, `android`** (the SDK platform it reads `android.jar` from) | `github.com`, `raw.githubusercontent.com`, `release-assets.githubusercontent.com`; `maven-central.storage-download.googleapis.com` / `repo1.maven.org` advisory (Robolectric's `android-all` jar on first launch) | `COMPOSE_PREVIEW_SIMULATOR_JAVA` to choose the JDK |
-| `dotfiles` | A config repo cloned and applied to `$HOME`; `dotfiles[owner/repo]` (optionally `@ref`) — **required**, there is no default repo. Applies by linking the top-level dotfiles (backing up anything it would clobber to `*.cooee.bak`), or via GNU Stow when that's already installed and the repo is a package tree. A repo-provided `install.sh` is **not** run unless `COOEE_DOTFILES_RUN_INSTALL=1` | `github.com` (`cache.nixos.org` if `git` is absent) | `COOEE_DOTFILES_RUN_INSTALL=1` to allow the repo's installer |
-| `git-identity` | Nothing installed: sets the global git `user.name`/`user.email` to the account owner, so a cloud sandbox stops committing as the harness's agent identity (Claude Code on the web writes `Claude <noreply@anthropic.com>` to `~/.gitconfig`). The identity is `COOEE_GIT_NAME`/`COOEE_GIT_EMAIL` when set, else the GitHub account `gh` is authenticated as (its public email, else its `<id>+<login>@users.noreply.github.com` address); unresolved, the config is left alone with a warning. Once the identity is the owner's it also turns off the harness's commit signing (its key only verifies as `noreply@anthropic.com`, and its Stop hook otherwise keeps asking to re-author commits as `Claude`); signing with your own key is untouched. Global config only, so a repo's own `user.*` still wins; re-applied on the fast path every session | `api.github.com` (only for the `gh` default) | `COOEE_GIT_NAME`, `COOEE_GIT_EMAIL` |
-| `skills`  | Agent skills, linked into `~/.claude/skills/` and, when Codex or Gemini is on the box, `~/.agents/skills/` (see [Agent homes](#agent-homes)); `skills[owner/repo]` links every skill in a repo, `skills[owner/repo/<skill>]` links just one | `github.com` (`cache.nixos.org` if `git` is absent) | — |
-| `tools`   | Arbitrary CLI tools from nixpkgs, by name (`tools[ripgrep,jq,gh]`) | `cache.nixos.org` | — |
-
-`base` is always included; it is the implicit preamble for every request. The
-language modules above install a Nix toolchain (or adopt the provider's
-built-in); `skills` and `tools` are different *kinds* of dependency — see below.
+| Module | What it provides |
+| --- | --- |
+| `base` | Implicit agent permissions and activation metadata |
+| `java` | JDKs, Gradle configuration and proxy trust |
+| `android`, `android-cli`, `android-emulator` | Android SDK, Google CLI and optional emulator |
+| `node`, `python`, `go`, `rust` | Node.js 22, CPython 3, Go and Rust when absent |
+| `swift` | Official releases via swiftly |
+| `ruby`, `postgres` | Ruby with gems and a local PostgreSQL server |
+| `playwright` | Playwright agent CLI and browser setup |
+| `compose`, `android-simulator` | Preview rendering and JVM simulation |
+| `agent-plugins`, `skills` | Agent integrations from plugin marketplaces and skill repositories |
+| `dotfiles`, `git-identity` | Personal configuration and Git setup |
+| `tools` | Individual CLI tools from the mise registry |
 
 ### Parameterized modules
 
-A module isn't necessarily a Nix package — `skills` is the first **other kind
-of dependency**. It clones one or more skill repos and symlinks every skill
+`skills` clones one or more skill repos and symlinks every skill
 (any directory with a `SKILL.md`) into each agent's skills dir (see
 [Agent homes](#agent-homes)). Which repos is a
 **request parameter**, given in brackets:
@@ -158,7 +131,7 @@ The same brackets carry **versions** for the toolchain modules:
 curl -fsSL -g 'https://env.coo.ee/java[17,21],android[30,36,wear-33]' | bash
 ```
 
-`java[17,21]` installs each Temurin major (`nixpkgs#temurin-bin-<major>`, lowest
+`java[17,21]` installs each Temurin major (lowest
 owning the `java`/`javac` symlinks). With no param, `java` looks for a
 **project-specified version marker** before falling back to a built-in default:
 it reads the JDK the project pins for its Gradle build — `toolchainVersion` in
@@ -173,7 +146,7 @@ code targets 21). An explicit `java[…]` always overrides the detection.
 `build-tools`), and `android-emulator[36,wear-33]` installs the matching
 `emulator` system images — both built into the SDK by `androidenv` (see
 [Android: what `android` installs](#android-what-android-installs)). `ruby[3]`
-selects the major series (the nixpkgs default Ruby 3) and `ruby[3.4.9]` pins a
+selects the major series (default Ruby 3) and `ruby[3.4.9]` pins a
 full version down to its `ruby_3_4` major.minor attribute. A param-less request
 injects nothing, so it renders byte-identically to before parameters existed.
 
@@ -187,11 +160,11 @@ its `adb`/`ANDROID_HOME` are ready before the emulator block). Keeping the
 declaration in the fragment means a module's full definition lives in one file.
 
 The `android` SDK implies `android-cli` — [Google's Android CLI](https://developer.android.com/tools/agents/android-cli),
-the agent-first `android` command — so any box with the Nix SDK also gets the
+the agent-first `android` command — so any box with the SDK also gets the
 CLI on PATH. The implication is one-directional: `android-cli` is a lightweight,
 standalone binary download, so `curl -fsSL https://env.coo.ee/android-cli | bash`
 installs just the CLI (it manages its own SDK on demand) without building the
-heavyweight Nix SDK. Request `android` too when you want both.
+heavyweight SDK. Request `android` too when you want both.
 
 `android-cli` is marked `# coo.ee:hidden`, so the picker leaves it off the
 top-level module list — it rides along with `android` or installs via its own
@@ -212,63 +185,12 @@ It also implies `agent-plugins` and `android-simulator`, so a cloud environment
 set up with `compose` gets the Compose agent plugins and the simulator CLI too —
 see [Agent plugins](#agent-plugins).
 
-It also provisions the native libraries Compose **Desktop** rendering pulls in.
-Desktop previews render through Skia (skiko), whose native library declares
-load-time dependencies on `libGL.so.1`, `libX11.so.6`, `libfontconfig.so.1` and
-`libstdc++.so.6`. On the Nix backend the render JVM is a Nix-store Temurin whose
-loader searches the Nix store rather than the system `/usr/lib`, so without help
-the forked render worker dies at load with `libGL.so.1: cannot open shared
-object file`. `compose` builds those libs from the Nix cache (a closure
-consistent with the JDK's own glibc) and hands them to the render JVM **through
-the JDK itself**: it builds a wrapper JDK whose `bin/java` sets
-`LD_LIBRARY_PATH` before exec'ing the real launcher, and points `JAVA_HOME` at
-it. Skip it with `COOEE_NO_DESKTOP_GL=1`, or adjust the set with
-`COOEE_DESKTOP_GL_PACKAGES`.
+Linux desktop rendering uses the host's libGL, libX11, libfontconfig and
+libstdc++. Install missing runtime libraries in the base image. For Android-only
+work set `COOEE_NO_DESKTOP_GL=1` to skip this check.
 
-It does **not** pin that wrapper on `org.gradle.java.home` any more, and retires
-the pin if an earlier version of this module left one behind. Gradle 9 rejects
-the daemon it produces: the daemon reports `java.home` from where its `libjli`
-lives — the real store JDK — so the context check compares that against the
-wrapper path that asked for it, finds them different, and aborts with *"The newly
-created daemon process has a different context than expected"*. That is not
-"renders fail", it is every daemon build in the session failing. Gradle picks the
-daemon JVM itself now.
+Use `tools` to request additional command-line utilities by registry name.
 
-The wrapper rather than a session-wide `LD_LIBRARY_PATH` for two reasons. It
-survives harnesses that replay a hook's environment as bare `KEY=value` lines
-with no `export` (a *new* variable then never reaches the Gradle daemon). And,
-more importantly, store libraries must only ever be loaded by a store JVM: a
-store `libGL` drags the store's own glibc into the process, so a JVM linked
-against the system glibc — an Ubuntu JDK 21 picked by `jvmToolchain(21)`, say —
-dies at `dlopen` with ``libc.so.6: version `GLIBC_ABI_DT_X86_64_PLT' not
-found``. A session-wide variable reaches that JVM too; a wrapped JDK does not
-(see [compose-ai-tools#3690](https://github.com/yschimke/compose-ai-tools/issues/3690)).
-A conventional (non-store) JDK is left alone entirely — its loader finds the
-system libs itself, and store libs would only break it. `LD_LIBRARY_PATH` is
-used only as a fallback, when the wrapper JDK could not be built.
-
-The wrapper fixes the JVM it launches and nothing it *forks*, though, and Gradle
-forks a different JDK all the time: `jvmToolchain(N)` resolves `N` against every
-installation on the box, and a cloud image that ships a system JDK 21 and gets
-its 17 from Nix has a mixed fleet by construction. A worker forked out of the
-store-glibc daemon onto the system JDK inherits the exported `LD_LIBRARY_PATH`
-and dies on the same `GLIBC_ABI_DT_X86_64_PLT` — one hop further down than
-compose-ai-tools#3690, with a clean session environment and a poisoned daemon
-one. The wrapper cannot reach that hop, because Gradle canonicalises a detected
-toolchain back to the real JDK and forks its launcher straight past the shim. So
-`compose` also writes a Gradle init script,
-`$GRADLE_USER_HOME/init.d/cooee-desktop-gl.init.gradle`, which retunes
-`LD_LIBRARY_PATH` on each forked `Test` / `JavaExec` from the JDK that fork will
-actually run on: the store dir is removed for a system JVM, and **added** for a
-store JVM — which is the one thing the wrapper could never do. It does that once
-the task graph is ready rather than in a `doFirst`, because Gradle hashes task
-actions into the build cache key: an added action would make every `Test` and
-`JavaExec` miss a remote build cache that CI filled. Skip it with
-`COOEE_NO_GRADLE_INIT=1`.
-
-`tools` is the same idea for the long tail of CLIs that don't deserve their own
-module — each parameter is a nixpkgs attribute name, installed through the same
-idempotent `nix_ensure`:
 
 ```bash
 curl -fsSL -g 'https://env.coo.ee/tools[ripgrep,jq,gh]' | bash
@@ -279,199 +201,32 @@ curl -fsSL -g 'https://env.coo.ee/tools[ripgrep,jq],node,skills' | bash
 Nested attributes work too (`tools[nodePackages.prettier]`); an unknown name
 just warns and is skipped, so one typo doesn't fail the whole environment.
 
-#### Recommended tools
+### Android SDK
 
-A CLI gets its **own module** only when installing it needs logic beyond a
-nixpkgs attribute name — e.g. `playwright` (npm + browsers + env vars). Everything
-else is the long tail the `tools` module already covers: pick the nixpkgs
-attribute name and request it. The high-demand picks, by job:
+The installer checks `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the project's
+`local.properties`, adb and conventional SDK directories. It uses sdkmanager
+to add missing platforms, build tools and optional emulator images. If the SDK
+or its component directories are read-only, missing packages trigger a separate
+installation in `${XDG_DATA_HOME:-~/.local/share}/coo-ee/android-sdk`. Without an
+SDK, Linux hosts get Google's checksum-verified command-line tools under
+`~/Android/Sdk`. Provide Java and unzip, or include `java` in the request and
+install unzip on the host. Review Google's licenses with `sdkmanager --licenses`
+before unattended setup. Set `COOEE_ACCEPT_ANDROID_LICENSES=1` only if you
+are authorized to accept the SDK licenses.
 
-| Job | `tools[...]` request | nixpkgs attributes |
-| --- | --- | --- |
-| **Search / navigate** | `tools[ripgrep,fd,fzf,tree]` | `ripgrep` (rg), `fd`, `fzf`, `tree` |
-| **JSON / YAML / data** | `tools[jq,yq,jaq]` | `jq`, `yq` (yq-go), `jaq` |
-| **GitHub / git** | `tools[gh,git,lazygit,delta,gitleaks]` | `gh`, `git`, `lazygit`, `delta`, `gitleaks` |
-| **HTTP / APIs** | `tools[curl,wget,httpie,websocat]` | `curl`, `wget`, `httpie` (http), `websocat` |
-| **Containers / k8s** | `tools[docker-client,kubectl,k9s,kubernetes-helm]` | `docker-client`, `kubectl`, `k9s`, `kubernetes-helm` (helm) |
-| **Cloud / IaC** | `tools[awscli2,terraform,opentofu]` | `awscli2` (aws), `terraform`, `opentofu` (tofu) |
-| **Build / make** | `tools[just,gnumake,cmake,ninja]` | `just`, `gnumake` (make), `cmake`, `ninja` |
-| **Editors / nicer shell** | `tools[neovim,bat,eza,zoxide,direnv]` | `neovim` (nvim), `bat`, `eza`, `zoxide`, `direnv` |
-| **JS/TS formatters** | `tools[nodePackages.prettier,nodePackages.pnpm]` | nested `nodePackages.*` |
-
-These are advisory — any other [nixpkgs](https://search.nixos.org/packages)
-attribute works the same way. Mix them with anything else, e.g.
-`tools[ripgrep,jq,gh],node,playwright`.
-
-### Android: what `android` installs
-
-The `android` module installs a **complete, buildable SDK** — `platform-tools`
-(`adb`/`fastboot`), `cmdline-tools`, the requested platform(s) and
-`build-tools` — using [`nixpkgs`
-`androidenv`](https://nixos.org/manual/nixpkgs/stable/#android), and points
-`ANDROID_HOME` / `ANDROID_SDK_ROOT` at it. Add `android-emulator` and the same
-build also includes the `emulator` and matching `system-images`. So
-
-```bash
-curl -fsSL -g 'https://env.coo.ee/java[21],android[34],android-emulator[34]' | bash
-```
-
-leaves you with a JDK, `adb`, the API-34 platform + build-tools, the emulator,
-an API-34 system image, and a configured `/dev/kvm` — ready for
-`./gradlew assembleDebug` or to boot an AVD, no extra flake step.
-
-**Which versions.** The bracketed params pick the platform API levels
-(`android[30,36,wear-33]`); a `wear-NN` level also pulls the `android-wear`
-system image. A bare `android` installs one default platform.
-
-A level is `NN` **or `NN.M`**, and the minor form is not cosmetic: from API 37
-on, Google publishes platforms *only* under a minor-versioned id, and `androidenv`
-keys them exactly as Google does — `36`, `36.1`, `37.0`, `37.1`, with **no bare
-`37`**. So API 37 is `android[37.0]`; `android[37]` asks for a key that doesn't
-exist and the SDK build fails with *"The version 37 is missing in package
-platforms"* (the module warns first and suggests the `.0` spelling). A param
-that names no level at all is reported rather than dropped — silently installing
-the default is how a container provisions "successfully" with an SDK that can't
-build the project.
-
-**Build-tools follow a newer platform.** `COOEE_ANDROID_BUILD_TOOLS` is a
-*floor*: request a platform newer than it and the revision is raised to that
-platform's major (`android[37.0]` → `build-tools 37.0.0`), because AGP resolves
-a default `buildToolsVersion` from `compileSdk` and fails with *"Failed to find
-Build Tools revision …"* when the SDK carries only an older one. Older platforms
-keep the default, and an explicit `COOEE_ANDROID_BUILD_TOOLS` is honoured exactly.
-
+The Android module recognizes these settings.
 Three knobs tune the rest (set them in the environment before running):
 
 | Variable | Default | Selects |
 | --- | --- | --- |
 | `COOEE_ANDROID_DEFAULT_PLATFORM` | `36` | platform API level for a param-less `android` (takes `NN.M` too) |
 | `COOEE_ANDROID_BUILD_TOOLS` | `36.0.0` (floor) | the `build-tools` revision to install; pin it to override the raise above |
-| `COOEE_ANDROID_NCURSES5_STUB` | `1` | on x86_64, stub the legacy 32-bit `ncurses5` androidenv drags in (set `0` only if you need the 32-bit legacy build-tools on a 32-bit-capable host) |
 
-On x86_64 Linux, `androidenv` always pulls in 32-bit (i686) `glibc`/`zlib`/`ncurses5`
-for ancient 32-bit build-tool binaries the modern 64-bit `build-tools` don't use.
-The niche `ncurses5` (`ncurses-abi5-compat`) usually isn't in the binary cache, so
-Nix *builds* it — and any i686 build runs a 32-bit builder, which fails with
-`Exec format error` on kernels without 32-bit x86 support (common in minimal cloud
-containers). By default the module swaps in a native empty stub so the SDK build
-never needs a 32-bit builder; `COOEE_ANDROID_NCURSES5_STUB=0` restores the real lib.
+### Swift
 
-### Swift: what `swift` installs
-
-Swift has two install sources, and neither one covers every case:
-
-| | official toolchain (default) | `swift[nix]` |
-| --- | --- | --- |
-| Version | current: whatever swift.org ships (6.4.0 as of 2026-09), or `swift[6.3]` / `.swift-version` | **5.10.1**, which is all nixpkgs has; no Swift 6 language mode and no Swift Testing |
-| Install hosts | `www.swift.org` (release list, signing keys), `download.swift.org` (swiftly + toolchain) | `cache.nixos.org` only |
-| System packages | yes: the toolchain links against the distro's `libcurl`, `libxml2`, `libz3`, `libedit`, `libpython3`, … | none |
-| `swift build` / `swift run` | ✓ | ✓ |
-| `swift test` | ✓ | ✗: nixpkgs ships no `libIndexStore`, so SwiftPM can't discover tests |
-
-**Default: [swiftly](https://github.com/swiftlang/swiftly)**, swift.org's own
-toolchain manager and its documented Linux install path. The module downloads
-swiftly, runs `swiftly init --skip-install --no-modify-profile`, then
-`swiftly install <version> --use`. With no bracket parameter it reads the
-project's `.swift-version`, the same file swiftly uses to pick a toolchain;
-otherwise it installs `latest`. `SWIFTLY_HOME_DIR`, `SWIFTLY_BIN_DIR` and
-`PATH` go into the env profile. swiftly checks toolchain signatures with `gpg`
-and falls back to `--no-verify` if `gpg` isn't installed.
-
-The toolchain is a prebuilt tarball, not a Nix closure, so it needs the
-distro's shared libraries. swiftly writes the exact `apt-get`/`dnf`/`yum`
-command for this distro to a post-install file. The module runs that file as
-root (directly, or through `sudo`). This also means the distro mirror must be
-reachable (e.g. `archive.ubuntu.com`). If it can't run the file, it prints the
-command and carries on. Set `COOEE_SWIFT_SYSTEM_DEPS=0` to only print it.
-
-**`download.swift.org` is not on the default allowlists** of the cloud sandboxes
-(`www.swift.org` often is), so on a locked-down network the preflight stops
-here and names that host. Either allow it, or request `swift[nix]`.
-
-**`swift[nix]`** is the fallback for Swift 5 packages on a network that only
-reaches the Nix cache. nixpkgs' Swift is built to run *inside a Nix build*:
-its compiler wrapper gets the Foundation/Dispatch/XCTest include and link flags
-from the `NIX_*` variables that stdenv setup hooks export. SwiftPM's compiled
-manifest also finds `libdispatch.so` only through the library path. If you
-install it plainly into a profile, `swift build` fails at the manifest
-(`libdispatch.so: cannot open shared object file`) and then again at
-`import Foundation`. So the module:
-
-1. builds the toolchain as one `buildEnv` behind a GC root
-   (`~/.local/share/coo-ee/swift-nix/toolchain`);
-2. captures the flags a swift-stdenv `mkShell` would export
-   (`nix print-dev-env`) once, into `swift-nix/env.sh`;
-3. puts a shim in front of every toolchain binary (`swift-nix/bin/`). Each shim
-   sources that file and then `exec`s the real binary.
-
-The flags and the store `LD_LIBRARY_PATH` stay inside Swift's own processes.
-They never reach the session environment, where a store library breaks any
-system binary that loads it (the [`compose`](#module-implications) lesson).
-Binaries built this way run without either.
-
-For Package dependencies SwiftPM `git clone`s each one, usually from
-`github.com`, so that is the build host to allow. Codex's base image selects
-Swift with `CODEX_ENV_SWIFT_VERSION`, and an existing `swift` that matches the
-request is adopted as-is. A Swift 5 image does *not* satisfy `swift[6.4]`. The
-recommender suggests `tools[swiftlint,swiftformat]`; both build on Linux from
-the Nix cache.
-
-### Which nixpkgs
-
-Every Nix-building module resolves `nixpkgs` through the flake registry, which on a
-Determinate install is a **rolling** ref. The revision it lands on is logged once per
-run (`nixpkgs: nixpkgs -> <rev>`), because it decides what gets built and nothing else
-in a failure log names it.
-
-That matters in one specific way. If the ref resolves to a revision
-`cache.nixos.org` has not finished building, nothing substitutes and Nix compiles the
-closure **from source** — and the symptom looks nothing like the cause: an Android SDK
-provision that dies with `bash-5.3p15.drv` failing to build has neither an SDK problem
-nor a network problem. When a failure names a source build of something unrelated
-(`bash`, `glibc`, `ncurses`), pin a cached revision and re-run:
-
-```bash
-COOEE_NIXPKGS_REF=github:NixOS/nixpkgs/nixos-25.05
-```
-
-| Variable | Default | Selects |
-| --- | --- | --- |
-| `COOEE_NIXPKGS_REF` | `nixpkgs` (registry, rolling) | the nixpkgs flake ref every module builds against |
-
-Because the SDK is built through Nix, it is reproducible and survives
-`nix store gc` (the build is anchored by a GC root under `~/.cache/coo-ee/`). On
-a box that already has a **complete** SDK (a CI runner, or a warm box with
-platforms + build-tools), the module adopts it instead of rebuilding — and only
-falls back to a Nix build if an explicitly requested platform is missing.
-Adoption also covers an SDK an image *shipped but never exported*: when neither
-`ANDROID_HOME` nor `ANDROID_SDK_ROOT` is set, the module probes the conventional
-locations (`/opt/android-sdk`, `/usr/local/lib/android/sdk`, `~/Android/Sdk`, …),
-and on a hit exports the vars and puts `platform-tools` on `PATH` so `adb` and
-Gradle resolve the SDK — no more "ANDROID_HOME not set" on a box that already
-has one. An *explicit* `ANDROID_HOME`/`ANDROID_SDK_ROOT` is honoured as-is and
-suppresses probing (so pointing it at an empty dir still forces a fresh build). The
-recorded `COOEE_ANDROID_PLATFORMS` / `COOEE_ANDROID_EMULATOR_IMAGES` values are
-kept as a description of the request.
-
-**Allowlist.** Installing now fetches the SDK components, so beyond
-`cache.nixos.org` (the Nix closure) the module needs **`dl.google.com`** (the
-platform / build-tools / system-image sources). *Building* the project
-additionally wants the registries the module lists under **"Recommended for
-builds"** (`maven.google.com`, `packages.jetbrains.team`, `*.jetbrains.com`,
-`fonts.googleapis.com`, `fonts.gstatic.com`, `androidx.dev` for AndroidX
-snapshots), plus whatever your Gradle build resolves from — commonly
-`services.gradle.org` (the Gradle distribution, which now 307-redirects to a
-`gradle/gradle-distributions` GitHub release, so `github.com` and the
-release-asset CDN — currently `release-assets.githubusercontent.com`, formerly
-`objects.githubusercontent.com` — must be reachable too, and
-`downloads.gradle.org` for direct/legacy distribution URLs),
-`repo.maven.apache.org` / `repo1.maven.org` (Maven Central), and `jitpack.io`.
-Gradle JDK **toolchain auto-provisioning** additionally reaches its vendor APIs
-and download hosts (`api.foojay.io`, `api.adoptium.net`, `api.github.com`,
-`cdn.azul.com`, `download.java.net`; Amazon Corretto lives behind
-`*.cloudfront.net`).
-The build-time registries are advisory: the script never probes them and never
-fails on them, it just reminds you to allow them before `./gradlew build`.
+Use `swift[6.3]` to request a release. Otherwise the module checks
+`.swift-version` and falls back to the latest Swift release. The Linux installer
+uses swiftly and needs www.swift.org and download.swift.org.
 
 ### Ruby: what `ruby` installs
 
@@ -483,7 +238,7 @@ curl -fsSL https://env.coo.ee/ruby,postgres,playwright | bash   # a typical Rail
 way rbenv/asdf/Bundler do: `.ruby-version` (a `ruby-` prefix is dropped), then a
 `.tool-versions` `ruby` line, then the Gemfile's `ruby "x.y.z"`; otherwise any
 Ruby 3. A Ruby matches on major.minor: a patch-level difference changes neither
-the ABI nor the gems, and nixpkgs can't pin patch levels anyway (when the Gemfile
+the ABI nor the gems (when the Gemfile
 pins the patch, Bundler enforces it, so the module warns).
 
 **Where it comes from**, cheapest first:
@@ -493,9 +248,9 @@ pins the patch, Bundler enforces it, so the module warns).
    `/opt/rbenv`): Claude Code's image ships several (3.1, 3.2, 3.3), but
    `ruby-build` can't fetch more there because `cache.ruby-lang.org` is not
    allowlisted. Selecting one is a `PATH` entry: free and offline;
-3. Nix (`nixpkgs#ruby_<major>_<minor>`).
+3. A user-local Ruby installed with mise. Building Ruby can require development headers.
 
-Whichever Ruby wins, if its gem dir isn't writable (a Nix-store Ruby, or a
+Whichever Ruby wins, if its gem dir isn't writable (a
 distro Ruby for a non-root user), gems go to a `GEM_HOME` under
 `~/.local/share/gem/`.
 
@@ -516,7 +271,7 @@ cluster is stopped; nothing runs it on session start; and the server refuses to
 run as root, which is the user in the sandbox. So `postgres`:
 
 - **adopts** the box's server binaries (newest major, or `postgres[16]`) and puts
-  them on `PATH`, or installs `nixpkgs#postgresql[_<major>]`;
+  them on `PATH`, or installs the requested version with mise;
 - **owns a dev cluster**: `initdb`'d once under `/var/lib/coo-ee/postgres/<major>`
   (as root; `~/.local/share/coo-ee/postgres` otherwise), run by the `postgres` OS
   user when you're root, listening on **localhost only** with **trust** auth,
@@ -549,24 +304,8 @@ curl -fsSL https://env.coo.ee/playwright | bash      # @latest
 curl -fsSL -g 'https://env.coo.ee/playwright[0.1.13]' | bash   # pin the CLI version
 ```
 
-**Is it on Nix?** Two halves, two answers (and a third case: browsers the box
-already has):
-
-- **The CLI is not.** `@playwright/cli` is a young (0.1.x) npm package and isn't
-  in nixpkgs, so it can only come from **npm**. That's why the module *implies
-  `node`* (the agent CLI needs Node 18+ / npm). To avoid the classic
-  `npm install -g` failure where npm's global prefix is the **read-only Nix
-  store**, the module points npm at a writable `~/.npm-global` prefix
-  (`NPM_CONFIG_PREFIX`) and puts `~/.npm-global/bin` on `PATH`.
-- **The browsers are** — `nixpkgs#playwright-driver.browsers` ships
-  Chromium/Firefox/WebKit **with their shared-library closure**. The module
-  builds that (anchoring a GC root under `~/.cache/coo-ee/` so it survives
-  `nix store gc`, exactly like the Android SDK) and exports
-  `PLAYWRIGHT_BROWSERS_PATH` at the store path, plus
-  `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` and
-  `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1`. So **no `apt`/`install-deps`
-  step and nothing fetched from the Playwright CDN** — the only install hosts are
-  `cache.nixos.org` (browsers) and `registry.npmjs.org` (the CLI).
+The module adopts existing browsers or asks the upstream CLI to download them.
+A fresh download needs cdn.playwright.dev and the browser's system libraries.
 
 **Behind a sandbox proxy** (Claude Code on the web), Chromium trusts only its
 built-in roots plus `~/.pki/nssdb`, not the CA env vars every other tool reads.
@@ -575,67 +314,15 @@ brought the browser — see `COOEE_NO_NSS_CA` under
 [Cloud built-ins](#cloud-built-ins--short-circuit). Launch with
 `proxy: { server: process.env.HTTPS_PROXY }`; never `ignoreHTTPSErrors`.
 
-This split is deliberate: the npm CLI tracks upstream releases, while the heavy,
-OS-coupled browser binaries come from Nix where their dependencies are pinned and
-cached.
-
-**Browsers the box already has win.** When `PLAYWRIGHT_BROWSERS_PATH` already
-names a directory with a complete Chromium — Claude Code's image ships
-`/opt/pw-browsers` — the module adopts it: no Nix build, no download. Only
-`PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS` is reserved for the Nix browsers
-(whose libraries live in their closure), so adopted browsers don't print a
-"skipping validation" notice on every launch.
-
-**The project's pinned Playwright gets its browser.** Every Playwright release
-looks for exactly one build per browser (`chromium-1223`, …) and refuses to
-launch when it's missing, even though an adjacent Chromium drives it fine. A
-sandbox has one fixed revision (the image's, or nixpkgs'), and the Playwright CDN
-is often not allowlisted — so on Claude Code's image a project pinning
-`@playwright/test@1.60` (wants `chromium-1223`; the image has `chromium-1194`)
-fails every browser test with *"Executable doesn't exist"*. So
-`PLAYWRIGHT_BROWSERS_PATH` points at a **view**
-(`~/.cache/coo-ee/playwright-browsers-view`): symlinks to every browser in the
-real source dir, plus, for each Playwright on the box (the project's
-`node_modules/playwright-core` and the agent CLI's own), the revision it wants:
-
-1. **downloaded** with that Playwright's own installer when `cdn.playwright.dev`
-   is reachable (into `~/.cache/coo-ee/playwright-browsers-downloads`, beside the
-   view, because `playwright install` garbage-collects browser dirs it doesn't
-   know, and in the view those are the links to the source browsers), else
-2. **aliased** to the newest Chromium / headless shell on the box, both
-   executable layouts included, with a warning naming both versions. Opt out with
-   `COOEE_PLAYWRIGHT_ALIAS=0`.
-
-The source dir (an image's `/opt/pw-browsers`, a Nix store path) is never written
-to. Alignment re-runs on the already-provisioned fast path, so a lockfile bump
-between sessions is picked up, and a real download later replaces an alias.
-
-Two more defaults for tools that drive that Chromium: the agent CLI defaults to
-the branded Google Chrome channel (`/opt/google/chrome`), which neither images nor
-Nix ship, so `PLAYWRIGHT_MCP_BROWSER=chromium` is set when there is no Google
-Chrome; and with `ruby` in the request, `BROWSER_PATH` (read by Ferrum / Cuprite
-for Rails system tests) points at `~/…/playwright-browsers-view/.cooee-chrome`, a
-link to the newest real Chromium.
-
-**The version-drift escape hatch.** Playwright expects the browser revisions that
-match its bundled core; if the nixpkgs `playwright-driver` revision ever drifts
-from the CLI's, set `COOEE_PLAYWRIGHT_DOWNLOAD_BROWSERS=1` to skip the Nix
-browsers and let the CLI download its own into `PLAYWRIGHT_BROWSERS_PATH` instead
-(this then needs **`cdn.playwright.dev`** on the allowlist and the OS libraries
-Playwright's browsers link against). The module also falls back to this path
-automatically if the Nix browser build fails.
-
 | Variable | Effect |
 | --- | --- |
-| `COOEE_PLAYWRIGHT_DOWNLOAD_BROWSERS=1` | Skip the box's / Nix browsers; let `playwright-cli install-browser` download them (needs `cdn.playwright.dev` + OS libraries). |
-| `COOEE_PLAYWRIGHT_ALIAS=0` | Never alias a nearby Chromium for a pinned Playwright whose exact build can't be downloaded; its browser tests then fail to launch. |
+| `COOEE_PLAYWRIGHT_DOWNLOAD_BROWSERS=1` | Download browsers with the CLI. |
+| `COOEE_PLAYWRIGHT_ALIAS=0` | Disable browser revision aliases. |
 
 **Version selection.** The CLI is a *tool an agent runs*, not a dependency a
 project locks (that role belongs to `@playwright/test` in the repo's own
 `package.json`), so the default is **`@latest`** — like `gh` or `curl`. An
-explicit **`playwright[0.1.13]`** pin overrides it, for reproducible installs and
-as a second escape hatch when `@latest` ships a core whose browser revision the
-nixpkgs driver lacks. The precedence is simply `explicit param > latest`.
+explicit **`playwright[0.1.13]`** pin overrides it, for reproducible installs.
 
 The project's own Playwright version is not chosen here; it's whatever its
 lockfile pins. The view above is what makes that pin work against the browsers
@@ -648,26 +335,13 @@ run it for you — invoke it inside the repo where you want the skills. (For
 
 ## Cloud built-ins & short-circuit
 
-In a hosted agent environment the cheapest install is the one you skip. The
-script is built around two ideas:
+Prefer a compatible provider runtime. Once a request has succeeded the installer
+can reuse its persisted environment and skip downloads on subsequent sessions.
 
-- **Adopt, don't duplicate.** Every language module first checks whether its
-  tool is already on `PATH` (a warm box, or shipped by the provider's base
-  image). If so it *adopts* the existing tool — sets `JAVA_HOME` / `GOPATH` /
-  etc. from it — and skips the Nix install. If nothing is left to install, even
-  Nix (`base`) and the host preflight are skipped, so the whole run is offline.
-- **Prefer the provider's selector.** [Codex](https://chatgpt.com/codex) ships
-  a base image whose languages are chosen via `CODEX_ENV_*_VERSION`. When you
-  request a module Codex could provide but the tool isn't present, the script
-  **warns** you to set that variable instead of installing a parallel copy via
-  Nix. Claude Code and Gemini expose their tools directly on `PATH`, so there
-  the adopt path covers it.
-
-Knobs:
 
 | Variable | Effect |
 | --- | --- |
-| `COOEE_FORCE=1` | Ignore the short-circuit and adoption; force a fresh Nix install / repair. |
+| `COOEE_FORCE=1` | Ignore the short-circuit and adoption; force a fresh installation or repair. |
 | `COOEE_IGNORE_HOST_CHECK=1` | Continue even if a required install host is blocked. |
 | `COOEE_NO_ACTIVATE=1` | Skip [auto-activation](#auto-activation) — don't touch shell rc files or `~/.claude/settings.json`. |
 | `COOEE_NO_CHECKOUT_PERMS=1` | Don't merge the side-by-side project checkouts' `permissions.allow` into the global Claude config (see [activation](#auto-activation)). |
@@ -685,14 +359,12 @@ Knobs:
 | `COOEE_GRADLE_RETRY_ATTEMPTS` / `COOEE_GRADLE_RETRY_BACKOFF_MS` | Gradle network retries written to the user-dir `gradle.properties` (default `6` / `2000`); a value already there wins. |
 | `COOEE_NO_GRADLE_PROPS=1` | Don't write the cloud JVM flags, nor the daemon idle timeout, to the user-dir `gradle.properties` (`$GRADLE_USER_HOME/gradle.properties`). The `java` module writes each flag as a `systemProp.<name>=<value>` line (merge-safe, never overriding a property you set yourself; a line it wrote itself is refreshed each run, so a sandbox proxy port that moved since an earlier session never sticks — what it wrote is recorded in `$GRADLE_USER_HOME/.coo-ee-gradle-props`): the proxy host/port + `nonProxyHosts`, the extra-CA truststore, and `file.encoding=UTF-8`. It never writes `org.gradle.jvmargs` there, which would replace every project's own (its `-Xmx`), and it takes back off the line an earlier version wrote. This is the **primary** channel for those flags — see [JVM flags and `JAVA_TOOL_OPTIONS`](#jvm-flags-and-java_tool_options). |
 | `COOEE_GRADLE_DAEMON_IDLE_MS` | Gradle's daemon idle timeout, written to the user-dir `gradle.properties` as `org.gradle.daemon.idletimeout` (default `900000`, 15 minutes, in an agent sandbox only; Gradle's own is 3 hours). Idle daemons from checkouts an agent has moved on from otherwise hold gigabytes. Set it to apply anywhere, `0` to leave Gradle's default; a value already there wins. |
-| `COOEE_NO_NSS_CA=1` | Don't import the extra/proxy CAs into the browser NSS database at `~/.pki/nssdb`. By default every run (fast path included) does, whenever extra CAs exist: Chromium on Linux — Playwright's, or one the provider's image ships — ignores `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and the system store, so behind a TLS-terminating sandbox proxy every HTTPS page fails with `net::ERR_CERT_AUTHORITY_INVALID` without it. `certutil` comes from `nixpkgs#nss.tools` when it isn't on `PATH`. |
+| `COOEE_NO_NSS_CA=1` | Don't import the extra/proxy CAs into the browser NSS database at `~/.pki/nssdb`. By default every run (fast path included) does, whenever extra CAs exist: Chromium on Linux — Playwright's, or one the provider's image ships — ignores `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and the system store, so behind a TLS-terminating sandbox proxy every HTTPS page fails with `net::ERR_CERT_AUTHORITY_INVALID` without it. Install NSS tools to provide `certutil` on PATH. |
 | `COOEE_SWIFT_SYSTEM_DEPS=0` | `swift`: print the distro packages the official toolchain links against instead of installing them as root. |
 | `COOEE_NO_COMPOSE_CLI=1` | `compose`: link the skill but don't install the `compose-preview` CLI; the skill then bootstraps it on first use. |
 | `COOEE_AGENTS` | Which agents besides Claude Code get skills and the environment guides: a comma list of `codex`, `gemini`, or `none`. Replaces the detection described in [Agent homes](#agent-homes). |
 | `COOEE_BASE_URL` | Service base URL baked into the installed SessionStart hook (default `https://env.coo.ee`). |
 
-The [devenv.sh backend](#devenvsh-backend) is selected per request with the
-`?devenv` query flag, not an environment variable.
 
 The provisioning stamp lives at `~/.config/coo-ee/provisioned` (the canonical
 module set); delete it to force the next run to re-probe.
@@ -784,75 +456,6 @@ A plugin installed from the SessionStart hook loads from the next session on;
 in a cloud environment the setup script runs before Claude Code starts, so the
 first session already has them.
 
-## devenv.sh backend
-
-By default each module installs its package straight into the default Nix
-profile (`nix profile install nixpkgs#…`). Add the `?devenv` query flag and the
-server renders the script with the [devenv.sh](https://devenv.sh/) backend
-instead:
-
-```bash
-curl -fsSL 'https://env.coo.ee/java,node?devenv' | bash
-```
-
-The picker exposes this as a **Use devenv.sh** toggle, which appends `?devenv=1`
-to the request URL — the module list (and thus the path) is unchanged; only the
-backend differs. The choice is resolved **at render time**: the renderer splices
-in one of two backend driver fragments (`modules/_backend-nix.sh` or
-`modules/_backend-devenv.sh`) right after the header, so the rendered script
-carries only the selected backend's code — there is no run-time `if devenv`
-branch. Each fragment implements the same contract — `nix_ensure` plus the
-`cooee_backend_*` hooks the modules call — so a module fragment never needs to
-know which backend it's running under. With the devenv fragment spliced in:
-
-- `base` installs Nix as usual, then its `cooee_backend_setup` hook installs the
-  prebuilt `nix profile install nixpkgs#devenv` and seeds a minimal devenv
-  project under `~/.config/coo-ee/devenv` (a `devenv.yaml` pinning
-  nixpkgs-unstable, plus a git repo).
-- Every module's `nix_ensure nixpkgs#<pkg>` appends the attr to a generated
-  `devenv.nix` (`packages = [ pkgs.<pkg> … ]`); devenv builds the environment
-  and its profile `bin` (the stable `.devenv/profile` symlink) is prepended to
-  `PATH`, now and in the persisted env, so tools resolve exactly as the
-  Nix-profile backend's do.
-
-We write a real `devenv.nix` rather than using devenv's newer ad-hoc
-`--option packages:pkgs` flag, so it works on any devenv version and avoids the
-fresh-directory edge cases ad-hoc invocations hit.
-
-Everything else — adoption of already-present tools, host preflight, env
-persistence, [auto-activation](#auto-activation), and
-[build-dependency prefetch](#build-dependency-prefetch) — is unchanged.
-
-The **Android SDK** is provisioned through a backend hook
-(`cooee_backend_android_sdk`) rather than `nix_ensure`: the nix backend builds an
-`androidenv` expression directly, while the devenv backend writes a native
-[`android` integration](https://devenv.sh/integrations/android/) into
-`devenv.nix` (plus `nixpkgs.allow_unfree` in `devenv.yaml`) and lets devenv build
-it, then reads back the `ANDROID_HOME` the integration exports. Both honour the
-i686/`ncurses5` stub overlay. The remaining direct `nix build` is **Playwright's
-browsers**, which needs the store out-path to set `PLAYWRIGHT_BROWSERS_PATH` —
-something a `buildEnv`/profile doesn't surface — so it stays a direct build under
-either backend. devenv builds resolve faster when its binary cache
-(`devenv.cachix.org`) is reachable, but fall back to building from
-`cache.nixos.org`, which is already required.
-
-An end-to-end CI job (`.github/workflows/devenv.yml`) keeps this honest. A first
-job renders a `go,java[17,21],node?devenv` script and runs it on a clean runner —
-installing Nix, installing devenv, generating `devenv.nix`, building the
-environment — then asserts the three tools resolve from the devenv profile, the
-JDK collapse fired, the npm build-dependency prefetch ran against the
-devenv-provided node, and a re-run short-circuits. A second job
-(`devenv-android`) renders `android[34],java[17]?devenv`, empties `ANDROID_HOME`
-to force the build path, and asserts the generated `devenv.nix` carries an
-`android` block, `devenv.yaml` allows unfree, and `adb` resolves from the
-devenv-built SDK in the Nix store.
-
-**Limitations.** A single devenv profile is one `buildEnv`, so it can't hold two
-JDKs at once (the per-install `--priority` the nix-profile backend uses isn't
-available): a multi-version request like `java[17,21]` — including the
-`java`+`android` default of `17,21` — falls back to the first major with a
-warning.
-
 ## Devcontainer output (experimental)
 
 The same module selection can drop a [Dev Container](https://containers.dev/)
@@ -884,10 +487,7 @@ so nothing in it is shell-expanded.
 This is the **thin** strategy (option A): rather than re-expressing each module
 as Docker layers, the generated config picks a mainstream base image and runs
 the existing `curl … | bash` one-liner as its `postCreateCommand`, so all the
-provisioning logic — the Nix/devenv backends, cloud built-in adoption,
-idempotent repair — is reused verbatim. The module list, canonical form, and
-CDN cache key are identical to the shell render; only the artifact differs (the
-same separation as `?devenv`). Implementation lives in
+provisioning logic is shared with the shell endpoint. Implementation lives in
 [`api/env/devcontainer.js`](./api/env/devcontainer.js).
 
 - **Base image, by host affinity.** Default is
@@ -904,8 +504,6 @@ same separation as `?devenv`). Implementation lives in
   — a minimal, correct egress allowlist to paste into the host's network policy
   (Claude Code `init-firewall.sh`, Codex `/etc/codex/allowed_domains.txt`, or
   the Codex cloud / Claude web allowlist UI).
-- `?devenv` rides along into the one-liner, so the devcontainer uses the same
-  backend the shell render would.
 
 ### Image strategy with an enforcing firewall (option B)
 
@@ -932,14 +530,14 @@ surfacing the host list. The firewall is generated from the same
 **Still thin underneath:** provisioning still runs at `postCreate` (so it
 executes as the remote user with a correct `PATH`). Baking provisioning into a
 build-cached `RUN` layer — the true per-module-layer translation — is the next
-step; it needs the Nix-store / build-user story validated in a live container
+step; it needs the build-user story validated in a live container
 (no Docker in CI yet, so the bundle is currently verified by generation +
 `bash -n`, not a real build).
 
 ## JVM flags and `JAVA_TOOL_OPTIONS`
 
 Three cloud fixes need JVM system properties: the sandbox proxy (the JVM ignores
-`http(s)_proxy`), the extra CA truststore (a Nix JDK ignores the system trust
+`http(s)_proxy`), the extra CA truststore (a standalone JDK ignores the system trust
 store), and `-Dfile.encoding=UTF-8`. They are applied through **two** channels,
 and the split is deliberate.
 
@@ -1364,9 +962,7 @@ or drop to the raw step (identical effect):
 The rendered script is runner-aware: `add_env` forwards `JAVA_HOME` /
 `ANDROID_HOME` / `JAVA_TOOL_OPTIONS` to `$GITHUB_ENV`, so the toolchain is on
 `PATH` for every later step; each module is wrapped in a collapsible `::group::`
-and failures surface as `::error::` annotations. On a non-root runner `base.sh`
-brings up the `nix-daemon` so the root-owned store is reachable (see
-[Modules](#modules)). [`.github/workflows/env-example.yml`](./.github/workflows/env-example.yml)
+and failures surface as `::error::` annotations. The [example workflow](./.github/workflows/env-example.yml)
 is a runnable example — `workflow_dispatch`-only, since the action exercises the
 live service rather than a branch's code, so gate per-commit on a local render
 instead (as [`setup.yml`](./.github/workflows/setup.yml) does).
@@ -1446,7 +1042,7 @@ CI runs two checks on each push/PR:
 - [`render.yml`](./.github/workflows/render.yml) renders every module set and
   syntax-checks the output, so a fragment that breaks `bash -n` never lands.
 - [`setup.yml`](./.github/workflows/setup.yml) renders `android,java` and
-  actually runs it on a clean runner, then asserts `java`, `adb`, and `nix`
+  actually runs it on a clean runner, then asserts `java` and `adb`
   work from the persisted profile and that a second run is a no-op — an
   end-to-end check that the setup really installs a usable environment.
 

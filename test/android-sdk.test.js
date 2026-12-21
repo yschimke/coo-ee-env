@@ -1,5 +1,5 @@
 // Tests for the android module publishing a conventional, agent-guessable view
-// of the Nix-store SDK: symlinks to the read-only store plus the missing
+// of the versioned SDK: symlinks to the read-only store plus the missing
 // cmdline-tools/latest alias, at /opt/android-sdk (overridable via
 // COOEE_ANDROID_SDK_LINK_DIR). Load the rendered android module (neutralizing
 // `main "$@"`) and drive cooee_android_publish_sdk. Run with: node --test
@@ -42,7 +42,7 @@ function fakeSdk(cmdlineDir) {
 }
 
 test("publishes a conventional view with cmdline-tools/latest for a versioned (store-style) SDK", () => {
-  const sdk = fakeSdk("21.0"); // no `latest` — the Nix layout
+  const sdk = fakeSdk("21.0"); // no `latest`
   const dest = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cooee-link-")), "android-sdk");
   const out = run(`cooee_android_publish_sdk '${sdk}'`, {
     COOEE_ANDROID_SDK_LINK_DIR: dest,
@@ -80,3 +80,45 @@ test("is idempotent — re-publishing returns the same view", () => {
   assert.equal(first, dest);
   assert.equal(second, dest);
 });
+
+for (const target of ["root", "linked platforms"]) {
+  test(`extends a read-only SDK (${target}) in a private installation`, {
+    skip: process.getuid() === 0 && "root bypasses directory write permissions",
+  }, t => {
+    const sdk = fakeSdk("latest");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cooee-sdk-home-"));
+    const dest = path.join(home, "data", "coo-ee", "android-sdk");
+    const manager = path.join(sdk, "cmdline-tools/latest/bin/sdkmanager");
+    fs.writeFileSync(manager, `#!/bin/bash
+set -eu
+[[ "$1" == "--sdk_root=$EXPECTED" ]]
+[[ "$*" == *"cmdline-tools;latest"* ]]
+mkdir -p "$EXPECTED"/{platform-tools,platforms/android-35,cmdline-tools/latest/bin}
+cp "$0" "$EXPECTED/cmdline-tools/latest/bin/sdkmanager"
+cp "$ANDROID_HOME/platform-tools/adb" "$EXPECTED/platform-tools/adb"
+`);
+    let locked = sdk;
+    if (target !== "root") {
+      locked = path.join(home, "store");
+      fs.renameSync(path.join(sdk, "platforms"), locked);
+      fs.symlinkSync(locked, path.join(sdk, "platforms"));
+    }
+    fs.chmodSync(locked, 0o555);
+    t.after(() => {
+      fs.chmodSync(locked, 0o755);
+      for (const dir of [sdk, home]) fs.rmSync(dir, { recursive: true });
+    });
+    const env = {
+      HOME: home, XDG_DATA_HOME: path.join(home, "data"), EXPECTED: dest,
+      ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk, COOEE_ACCEPT_ANDROID_LICENSES: "0",
+    };
+    const invoke = level => run(`
+      cooee_android_pin_sdk_dir() { :; }
+      module_android ${level} >/dev/null
+      echo "$ANDROID_HOME $ANDROID_SDK_ROOT"
+    `, env);
+    assert.equal(invoke(36), `${sdk} ${sdk}`);
+    assert.equal(invoke(35), `${dest} ${dest}`);
+    assert.equal(fs.existsSync(path.join(sdk, "platforms/android-35")), false);
+  });
+}

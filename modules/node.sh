@@ -1,17 +1,13 @@
 
 # ===========================================================================
 #  module: node
-#    software : Node.js 22 LTS (via Nix), npm
-#    hosts    : cache.nixos.org (install)
-#             : npm registry (build; used by the best-effort dependency
-#               prefetch, advisory — opt out COOEE_NO_DEPS=1)
-#  Prefer the cloud base image when present (Codex: CODEX_ENV_NODE_VERSION).
-# ===========================================================================
+#    software : Node.js 22 LTS, npm
 register_module node
+want_host github.com "Release downloads for missing tools"
+want_host release-assets.githubusercontent.com "Release assets for missing tools"
 provides_tool node node CODEX_ENV_NODE_VERSION
 # Pre-approve the Node.js toolchain for Claude Code sessions.
 provides_perms node "Bash(node:*)" "Bash(npm:*)" "Bash(npx:*)" "Bash(pnpm:*)" "Bash(yarn:*)" "Bash(corepack:*)"
-need_host cache.nixos.org     "prebuilt Node.js from the Nix cache"
 want_host registry.npmjs.org  "npm package downloads"
 want_host nodejs.org          "Node.js release metadata / corepack"
 
@@ -21,8 +17,8 @@ module_node() {
     cooee_prefetch_npm
     return 0
   fi
-  log "Installing Node.js 22 LTS via Nix..."
-  nix_ensure nodejs nixpkgs#nodejs_22 --accept-flake-config
+  log "Installing Node.js 22 LTS locally..."
+  cooee_install_tool node@22 node
   command -v node >/dev/null 2>&1 || die "node not on PATH after install."
   ok "node ready: $(node --version 2>/dev/null)"
 

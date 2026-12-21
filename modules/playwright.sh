@@ -1,28 +1,13 @@
 
 # ===========================================================================
 #  module: playwright — Playwright agent CLI (@playwright/cli) + browsers
-#    software : Playwright CLI (the `playwright-cli` agent CLI) via npm -g, plus
-#               the Playwright browsers: the box's own when it has them (e.g.
-#               Claude Code's /opt/pw-browsers), else Chromium/Firefox/WebKit
-#               from Nix
-#    params   : playwright[0.1.13] pins the @playwright/cli version; bare
-#               `playwright` installs @latest.
-#    hosts    : cache.nixos.org (browsers + their library closure),
-#               registry.npmjs.org (the @playwright/cli package)
-#  The agent CLI is NOT in nixpkgs, so it comes from npm — which is why this
-#  module implies `node`. The browsers DO come from nixpkgs
-#  (playwright-driver.browsers): a self-contained closure (Chromium et al. with
-#  their shared libraries), so there is nothing to apt-install and nothing to
-#  fetch from the Playwright CDN. PLAYWRIGHT_BROWSERS_PATH points at a view over
-#  them that also serves the browser revision the project's own Playwright pins
-#  (cooee_playwright_align). See README "Playwright".
-# ===========================================================================
+#    software : Playwright agent CLI and upstream browsers.
+#    params   : playwright[0.1.13] pins the CLI version.
 # coo.ee:implies node
 register_module playwright
 provides_tool playwright playwright-cli   # adopt an existing CLI if present
 # Pre-approve the Playwright CLIs for Claude Code sessions.
 provides_perms playwright "Bash(playwright:*)" "Bash(playwright-cli:*)" "Bash(npx playwright:*)"
-need_host cache.nixos.org    "Playwright browsers (and their library closure) from the Nix cache"
 need_host registry.npmjs.org "the @playwright/cli npm package"
 want_host cdn.playwright.dev "the exact browser build a project's pinned Playwright expects (else a nearby build is aliased)"
 
@@ -41,59 +26,25 @@ module_playwright() {
 
   command -v npm >/dev/null 2>&1 || die "playwright: npm is required but not on PATH — the implied 'node' module should have provided it. Re-run with COOEE_FORCE=1."
 
-  # npm's default global prefix is the (read-only) Nix store when node came from
-  # Nix, so a plain `npm install -g` would fail with EACCES/EROFS. Point npm at a
-  # writable prefix under $HOME and put its bin on PATH — for this run and every
-  # later shell (persisted via add_env).
   local prefix="$HOME/.npm-global"
   mkdir -p "$prefix"
   add_env NPM_CONFIG_PREFIX "$prefix"
   case ":$PATH:" in *":$prefix/bin:"*) : ;; *) add_env PATH "$prefix/bin:$PATH" ;; esac
 
-  # --- browsers --------------------------------------------------------------
-  # Order of preference:
-  #   1. browsers the box already has — a provider image that exports
-  #      PLAYWRIGHT_BROWSERS_PATH (Claude Code's ships /opt/pw-browsers): adopt,
-  #      no Nix build, no download;
-  #   2. the Playwright browsers from nixpkgs. Their runtime libraries are in the
-  #      Nix closure, so there's no apt step and no Playwright-CDN download; we
-  #      anchor a GC root (so they survive `nix store gc`);
-  #   3. COOEE_PLAYWRIGHT_DOWNLOAD_BROWSERS=1 (or a failed Nix build): let the CLI
-  #      download its own (needs cdn.playwright.dev + OS libraries).
-  # Either way Playwright is pointed at a coo.ee *view* of those browsers (see
-  # cooee_playwright_align), so a project pinning a different Playwright than
-  # the one the browsers were built for still finds a browser.
-  local download="${COOEE_PLAYWRIGHT_DOWNLOAD_BROWSERS:-0}" src="" from_nix=0
+  local download="${COOEE_PLAYWRIGHT_DOWNLOAD_BROWSERS:-0}" src=""
   if [[ "$download" == 1 ]]; then
     warn "playwright: COOEE_PLAYWRIGHT_DOWNLOAD_BROWSERS=1 — the CLI will download its own browsers (needs cdn.playwright.dev and OS libraries)."
     src="$HOME/.cache/coo-ee/playwright-browsers"
   elif [[ "${COOEE_FORCE:-0}" != 1 ]] && src=$(cooee_playwright_existing_browsers); then
     ok "playwright: adopted existing browsers at $src ($(cooee_playwright_list "$src"))."
-    [[ "$(readlink -f "$src")" == /nix/store/* ]] && from_nix=1   # an earlier run's Nix build
   else
-    command -v nix >/dev/null 2>&1 || die "playwright: nix is required to install the browsers but isn't on PATH — re-run with COOEE_FORCE=1 so 'base' installs it first, or set COOEE_PLAYWRIGHT_DOWNLOAD_BROWSERS=1."
-    log "Installing Playwright browsers via Nix (playwright-driver.browsers)..."
-    local link="$HOME/.cache/coo-ee/playwright-browsers"
-    mkdir -p "$(dirname "$link")"
-    if src=$(nix build --print-out-paths --out-link "$link" nixpkgs#playwright-driver.browsers --accept-flake-config); then
-      from_nix=1
-      ok "playwright: browsers from Nix at $src."
-    else
-      warn "playwright: Nix browser build failed; falling back to the CLI's own download (needs cdn.playwright.dev + OS libraries)."
       download=1
       src="$HOME/.cache/coo-ee/playwright-browsers"
-    fi
   fi
   mkdir -p "$src" 2>/dev/null || true
   cooee_playwright_view_init "$src"
   add_env PLAYWRIGHT_BROWSERS_PATH "$COOEE_PW_VIEW"
-  # Never let an npm install fetch browsers behind our back; the Nix browsers
-  # carry their libraries in their closure, not on the host Playwright checks.
   [[ "$download" != 1 ]] && add_env PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD 1
-  [[ "$from_nix" == 1 ]] && add_env PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS 1
-  # The agent CLI defaults to the branded Google Chrome channel
-  # (/opt/google/chrome), which neither the images nor Nix ship; send it to the
-  # Playwright Chromium in the view instead.
   if [[ -z "${PLAYWRIGHT_MCP_BROWSER:-}" && ! -x /opt/google/chrome/chrome ]]; then
     add_env PLAYWRIGHT_MCP_BROWSER chromium
   fi
@@ -113,11 +64,9 @@ module_playwright() {
     ok "playwright ready: $(playwright-cli --version 2>/dev/null || echo playwright-cli)"
   fi
 
-  # With the Nix browsers we set PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD; otherwise fetch
-  # the browsers through the CLI now (into the persistent PLAYWRIGHT_BROWSERS_PATH).
   if [[ "$download" == 1 ]]; then
     log "Downloading Playwright browsers via the CLI (into $src)..."
-    PLAYWRIGHT_BROWSERS_PATH="$src" playwright-cli install-browser 1>&2 || warn "playwright: 'playwright-cli install-browser' failed — install the missing OS libraries and re-run."
+    PLAYWRIGHT_BROWSERS_PATH="$src" playwright-cli install-browser 1>&2 || die "playwright: 'playwright-cli install-browser' failed — install the missing OS libraries and re-run."
     cooee_playwright_view_init "$src"
   fi
 
@@ -128,21 +77,6 @@ module_playwright() {
   log "playwright: agent skills are per-project — run 'playwright-cli install --skills' inside a repo to add them for a coding agent."
 }
 
-# ---- browser view + project alignment --------------------------------------
-# Every Playwright release expects one exact browser build per browser
-# (chromium-1223, chromium_headless_shell-1223, ...) and fails to launch when
-# that directory is missing — even though an adjacent Chromium drives fine. On a
-# sandbox the browsers come from the image or Nix (one fixed revision each) and
-# the Playwright CDN is often not allowlisted, so a project that pins any other
-# Playwright version can't run a single browser test.
-#
-# So PLAYWRIGHT_BROWSERS_PATH points at a coo.ee-owned view: a directory of
-# symlinks to every browser in the real source dir, plus — per the project's
-# pinned Playwright — the exact revision it wants: downloaded beside the view and
-# linked in when the CDN is reachable, otherwise aliased to the nearest Chromium on the box
-# (with a warning naming both versions). Opt out of aliasing with
-# COOEE_PLAYWRIGHT_ALIAS=0. The source dir itself (an image's /opt/pw-browsers,
-# a Nix store path) is never written to.
 COOEE_PW_VIEW="${COOEE_PW_VIEW:-$HOME/.cache/coo-ee/playwright-browsers-view}"
 # Exact builds downloaded for a pinned Playwright. Kept out of the view because
 # `playwright install` garbage-collects every browser dir its registry doesn't
