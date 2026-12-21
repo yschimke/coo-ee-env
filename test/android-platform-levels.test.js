@@ -32,24 +32,29 @@ function evalRendered(seg, snippet, env = {}) {
 
 function androidExpr(seg, env = {}) {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), "cooee-sdkmanagerstub-"));
-  const capture = path.join(bin, "expr.sdkmanager");
+  // The installer prefers the SDK-local executable over PATH. Never call
+  // the runner's real SDK, even when Actions exports both SDK variables.
+  const sdk = path.join(bin, "sdk");
+  const tools = path.join(sdk, "cmdline-tools", "latest", "bin");
+  fs.mkdirSync(tools, { recursive: true });
+  const capture = path.join(bin, "args");
   fs.writeFileSync(
-    path.join(bin, "sdkmanager"),
+    path.join(tools, "sdkmanager"),
     `#!/bin/bash
-printf '%s\\n' "$@" > ${capture}
+printf '%s\\n' "$@" > "${capture}"
 exit 1
 `,
   );
-  fs.chmodSync(path.join(bin, "sdkmanager"), 0o755);
+  fs.chmodSync(path.join(tools, "sdkmanager"), 0o755);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cooee-andhome-"));
   const out = evalRendered(
     seg,
     `cooee_sdk_is_complete() { return 1; }
      args=(); [[ -n "\${_MODULE_PARAMS[android]:-}" ]] && IFS="," read -r -a args <<< "\${_MODULE_PARAMS[android]}"
      module_android "\${args[@]}" || true`,
-    { PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, ...env },
+    { ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk, HOME: home, ...env },
   );
-  const expr = fs.existsSync(capture) ? fs.readFileSync(capture, "utf8") : "";
+  const expr = fs.readFileSync(capture, "utf8");
   return {
     log: out,
     platforms: [...expr.matchAll(/platforms;android-(\S+)/g)].map(m => m[1]),

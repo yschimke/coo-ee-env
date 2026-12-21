@@ -149,6 +149,21 @@ cooee_postgres_start() {  # cooee_postgres_start [bindir]
   ok "postgres ready: PostgreSQL $v on port $COOEE_PG_PORT (PGHOST=$sock; superuser roles: postgres, $(id -un); trust auth on localhost)."
 }
 
+# A separate server account cannot traverse the installing user's private
+# home. Keep executables root-owned and separate from the writable cluster.
+cooee_pg_install() {
+  local spec="postgres@${1:-latest}"
+  if [[ $(id -u) == 0 ]]; then
+    local mask
+    mask=$(umask)
+    umask 022
+    XDG_DATA_HOME=/opt/coo-ee-postgres cooee_install_tool "$spec" pg_ctl
+    umask "$mask"
+  else
+    cooee_install_tool "$spec" pg_ctl
+  fi
+}
+
 module_postgres() {
   local want="${1:-}"; want=${want%%.*}
   local bin; bin=$(cooee_pg_bindir "$want")
@@ -158,7 +173,7 @@ module_postgres() {
   if [[ -n "$bin" && "${COOEE_FORCE:-0}" != 1 ]]; then
     ok "postgres: adopted existing PostgreSQL $("$bin/pg_ctl" --version 2>/dev/null | sed -n 's/.*(PostgreSQL) \([0-9.]*\).*/\1/p') ($bin)."
   else
-    cooee_install_tool "postgres@${want:-latest}" pg_ctl
+    cooee_pg_install "$want"
     bin=$(cooee_pg_bindir "$want")
     [[ -n "$bin" ]] || die "postgres: pg_ctl not on PATH after installing PostgreSQL."
   fi
@@ -167,6 +182,11 @@ module_postgres() {
   # host) at this server. Deliberately not DATABASE_URL: Rails merges it into
   # whichever environment is running, so the test suite would hit the dev DB.
   local user; user=$(cooee_pg_os_user)
+  if [[ "$user" != "$(id -un)" ]]; then
+    cooee_pg_as "$user" "$bin/pg_ctl" --version >/dev/null &&
+      cooee_pg_as "$user" "$bin/initdb" --version >/dev/null ||
+      die "postgres: $user cannot execute the server tools in $bin"
+  fi
   add_env PATH "$bin:$PATH"
   add_env PGHOST "$(cooee_pg_socket_dir "$user")"
   add_env PGPORT "$COOEE_PG_PORT"
