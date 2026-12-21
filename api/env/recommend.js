@@ -18,7 +18,7 @@ const { canonicalize, allowedModules } = require("./render");
 // ---------------------------------------------------------------------------
 
 // The near-universal CLI kit: things most developers reach for regardless of
-// language. nixpkgs attribute names, installed via the `tools` module.
+// language. Registry tool names, installed via the `tools` module.
 const BASELINE_TOOLS = ["ripgrep", "fd", "jq", "fzf", "gh", "bat"];
 
 // Modules worth suggesting to anyone, independent of language choice.

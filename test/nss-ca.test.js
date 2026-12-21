@@ -5,7 +5,7 @@
 // Code's TLS-terminating proxy every Playwright navigation failed with
 // net::ERR_CERT_AUTHORITY_INVALID. The fix imports the extra CAs there. These
 // tests drive it with a fake certutil that records what it was asked to do, so
-// they need neither NSS nor Nix.
+// they need no real NSS database.
 //
 // Run with: node --test
 const { test } = require("node:test");

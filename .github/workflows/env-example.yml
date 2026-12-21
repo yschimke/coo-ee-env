@@ -10,11 +10,6 @@
 # locally and runs them, so it tests the branch. Trigger this manually after a
 # deploy to smoke-test the published action against the live CDN.
 #
-# NOTE on caching: on GitHub-hosted runners base.sh does a multi-user (daemon)
-# Nix install, and caching /nix across runs does not compose with it — a
-# restored store has no running daemon, so the next `nix` call fails. The
-# bootstrap already edge-caches the rendered store at the CDN; cross-run /nix
-# caching here is a follow-up that needs live-runner iteration (issue #6).
 name: env-example
 on:
   workflow_dispatch:

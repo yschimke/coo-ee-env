@@ -1,7 +1,7 @@
 // Tests for the java module linking each provisioned JDK into the conventional
 // /usr/lib/jvm (overridable via COOEE_JVM_LINK_DIR), so Gradle toolchain
-// auto-detection and agents find a Nix JDK that otherwise lives only at an
-// unguessable /nix/store path. Load the rendered java module (neutralizing
+// auto-detection and agents find a local JDK that otherwise lives only at an
+// unguessable user-local path. Load the rendered java module (neutralizing
 // `main "$@"`) and drive cooee_link_jdk_typical. Run with: node --test
 const { test } = require("node:test");
 const assert = require("node:assert/strict");

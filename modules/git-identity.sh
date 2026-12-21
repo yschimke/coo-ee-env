@@ -1,7 +1,7 @@
 
 # ===========================================================================
 #  module: git-identity — commit as the account owner, not the agent
-#    type     : configuration (NOT a Nix package) — writes user.name/user.email
+#    type     : configuration — writes user.name/user.email
 #               to the global git config and installs nothing
 #    params   : none — the identity comes from COOEE_GIT_NAME / COOEE_GIT_EMAIL,
 #               else the GitHub account `gh` is authenticated as
@@ -44,8 +44,6 @@
 register_module git-identity
 want_host api.github.com "the GitHub account's name/email via gh (only without COOEE_GIT_NAME/EMAIL)"
 
-# Never pulls in Nix: there is nothing to install, and with no git on the box
-# there is nothing to configure either.
 cooee_present_git-identity() { return 0; }
 
 # Print "<name>\t<email>" for the authenticated GitHub account, or nothing.

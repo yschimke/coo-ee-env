@@ -89,10 +89,10 @@ test("module_ruby selects the image's rbenv Ruby when PATH's is the wrong series
   const proj = project({ ".ruby-version": "3.2.6\n" });
   const env = { RBENV_ROOT: root, CLAUDE_PROJECT_DIR: proj, COOEE_NO_DEPS: "1", PATH: `${sys}:${process.env.PATH}` };
   const out = run("ruby", 'cooee_present_ruby && echo PRESENT; module_ruby; echo "now: $(ruby)"', env);
-  assert.match(out, /PRESENT/, "an rbenv match counts as present (no Nix, fast path holds)");
+  assert.match(out, /PRESENT/, "an rbenv match counts as present (fast path holds)");
   assert.match(out, /selected rbenv's Ruby 3\.2\.6/);
   assert.match(out, /now: 3\.2\.6/);
-  assert.doesNotMatch(out, /via Nix/);
+  assert.doesNotMatch(out, /Installing Ruby/);
 });
 
 test("module_ruby adopts PATH's Ruby when it is the right series", () => {

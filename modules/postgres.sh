@@ -1,25 +1,13 @@
 # ===========================================================================
 #  module: postgres
 #    software : a running local PostgreSQL server + its client tools
-#    params   : postgres[16] picks the major version; default: the newest the
-#               box already has (e.g. the cloud image's postgresql-16), else the
-#               nixpkgs default
-#    hosts    : cache.nixos.org (install, only when the box has no PostgreSQL)
-#  The server is the part that needs care, not the binaries. A cloud image may
-#  ship PostgreSQL yet leave its bin dir off PATH and the cluster stopped, and
-#  the server refuses to run as root — the usual sandbox user. So this module
-#  owns a dev cluster of its own: initdb'd once (as the `postgres` OS user when
-#  we are root), trust auth on localhost only, superuser roles for both the
-#  invoking user and `postgres`, and started on EVERY run — including the
-#  already-provisioned fast path, because no server process survives a fresh
-#  container. It exports PGHOST/PGPORT (never DATABASE_URL, which Rails would
-#  apply to every environment, test included). See README "PostgreSQL".
-# ===========================================================================
+#    params   : postgres[16] selects a major version.
 register_module postgres
+want_host github.com "Release downloads for missing tools"
+want_host release-assets.githubusercontent.com "Release assets for missing tools"
 provides_tool postgres pg_ctl
 # Pre-approve the client tools a session uses against the local server.
 provides_perms postgres "Bash(psql:*)" "Bash(pg_ctl:*)" "Bash(pg_isready:*)" "Bash(createdb:*)" "Bash(dropdb:*)" "Bash(createuser:*)" "Bash(pg_dump:*)" "Bash(pg_restore:*)"
-need_host cache.nixos.org "PostgreSQL from the Nix cache (only when the box has none)"
 
 COOEE_PG_PORT="${COOEE_PG_PORT:-5432}"
 
@@ -165,17 +153,14 @@ module_postgres() {
   local want="${1:-}"; want=${want%%.*}
   local bin; bin=$(cooee_pg_bindir "$want")
   if [[ -z "$bin" && -n "$want" ]] && [[ -n "$(cooee_pg_bindir)" ]]; then
-    warn "postgres: the box's PostgreSQL ($(cooee_pg_bindir)) isn't the requested major $want — installing $want via Nix."
+    warn "postgres: the box's PostgreSQL ($(cooee_pg_bindir)) isn't the requested major $want — installing $want locally."
   fi
   if [[ -n "$bin" && "${COOEE_FORCE:-0}" != 1 ]]; then
     ok "postgres: adopted existing PostgreSQL $("$bin/pg_ctl" --version 2>/dev/null | sed -n 's/.*(PostgreSQL) \([0-9.]*\).*/\1/p') ($bin)."
   else
-    local attr=postgresql
-    [[ -n "$want" ]] && attr="postgresql_${want}"
-    log "Installing PostgreSQL ${want:-(nixpkgs default)} via Nix (nixpkgs#${attr})..."
-    nix_ensure "$attr" "nixpkgs#${attr}" --accept-flake-config
+    cooee_install_tool "postgres@${want:-latest}" pg_ctl
     bin=$(cooee_pg_bindir "$want")
-    [[ -n "$bin" ]] || die "postgres: pg_ctl not on PATH after installing nixpkgs#${attr}."
+    [[ -n "$bin" ]] || die "postgres: pg_ctl not on PATH after installing PostgreSQL."
   fi
   # Debian keeps the server binaries off PATH; the session wants pg_ctl & co.
   # PGHOST/PGPORT point libpq clients (psql, the pg gem, a database.yml with no

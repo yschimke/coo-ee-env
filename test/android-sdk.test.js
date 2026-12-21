@@ -1,5 +1,5 @@
 // Tests for the android module publishing a conventional, agent-guessable view
-// of the Nix-store SDK: symlinks to the read-only store plus the missing
+// of the versioned SDK: symlinks to the read-only store plus the missing
 // cmdline-tools/latest alias, at /opt/android-sdk (overridable via
 // COOEE_ANDROID_SDK_LINK_DIR). Load the rendered android module (neutralizing
 // `main "$@"`) and drive cooee_android_publish_sdk. Run with: node --test
@@ -42,7 +42,7 @@ function fakeSdk(cmdlineDir) {
 }
 
 test("publishes a conventional view with cmdline-tools/latest for a versioned (store-style) SDK", () => {
-  const sdk = fakeSdk("21.0"); // no `latest` — the Nix layout
+  const sdk = fakeSdk("21.0"); // no `latest`
   const dest = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cooee-link-")), "android-sdk");
   const out = run(`cooee_android_publish_sdk '${sdk}'`, {
     COOEE_ANDROID_SDK_LINK_DIR: dest,

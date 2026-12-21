@@ -1,8 +1,4 @@
 
-# ===========================================================================
-#  module: android-simulator — run whole Android apps on the JVM, no emulator
-#    type     : a release tarball from yschimke/android-simulator (NOT a Nix
-#               package), installed by that repository's own scripts/install.sh.
 #    software : the `android-simulator` CLI — whole Android apps on the JVM, no emulator.
 #               `android-simulator mcp serve` is the MCP server the `android-simulator` agent plugin starts), under
 #               ~/.local/share/android-simulator with ~/.local/bin on PATH. The

@@ -62,7 +62,7 @@ test("server binaries off PATH are found, newest major first or as requested", (
   assert.equal(
     run("postgres", "set_params postgres 17; cooee_present_postgres && echo yes || echo no", env),
     "no",
-    "a requested major the box lacks is not present (so Nix installs it)",
+    "a requested major the box lacks is not present (so it can be installed)",
   );
 });
 

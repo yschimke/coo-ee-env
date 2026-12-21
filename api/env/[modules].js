@@ -7,17 +7,13 @@ const { render } = require("./render");
 const { renderDevcontainer } = require("./devcontainer");
 
 // A flag is truthy on presence (?flag or ?flag=1); an explicit 0/false/off
-// opts out. Shared by ?devenv and ?devcontainer.
+// opts out.
 function flagOn(query, name) {
   if (!query || !(name in query)) return false;
   const v = String(query[name]).toLowerCase();
   return v !== "0" && v !== "false" && v !== "off";
 }
 
-// The `?devenv` flag selects the devenv.sh provisioning backend at render time.
-function wantsDevenv(query) {
-  return flagOn(query, "devenv");
-}
 
 // `?devcontainer` (or `?format=devcontainer`) switches the output to the
 // devcontainer renderer. The module list — and so the canonical form / cache
@@ -48,16 +44,14 @@ function pickBase(query) {
 
 module.exports = (req, res) => {
   const seg = req.query && req.query.modules ? req.query.modules : "";
-  const devenv = wantsDevenv(req.query);
   let out;
   try {
     out = wantsDevcontainer(req.query)
       ? renderDevcontainer(seg, {
-          devenv,
           base: pickBase(req.query),
           mode: devcontainerMode(req.query),
         })
-      : render(seg, { devenv });
+      : render(seg);
   } catch (err) {
     res.statusCode = 500;
     res.setHeader("content-type", "text/plain; charset=utf-8");

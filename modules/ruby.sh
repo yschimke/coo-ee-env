@@ -2,40 +2,14 @@
 #  module: ruby
 #    software : Ruby + RubyGems + Bundler; the project's gems (bundle install)
 #    params   : ruby[3] picks the major series; ruby[3.4.9] pins major.minor;
-#               default: the project's .ruby-version, else its Gemfile's
-#               `ruby "x.y.z"`, else Ruby 3
-#    hosts    : cache.nixos.org (install, only when no suitable Ruby is present)
-#             : RubyGems (build; the best-effort bundle install, advisory —
-#               opt out COOEE_NO_DEPS=1)
-#             : the distro mirror (headers for native gems like pg, advisory)
-#  Order of preference for the Ruby itself: one already on PATH that matches the
-#  wanted major.minor (cloud base image, warm box); one of the image's rbenv
-#  versions that matches (Claude Code's image ships several under /opt/rbenv,
-#  but ruby-build can't download more behind its proxy); else Nix.
-#  Prefer the cloud base image when present (Codex: CODEX_ENV_RUBY_VERSION).
-#  See README "Ruby".
-# ===========================================================================
 register_module ruby
+want_host github.com "Release downloads for missing tools"
+want_host release-assets.githubusercontent.com "Release assets for missing tools"
 provides_tool ruby ruby CODEX_ENV_RUBY_VERSION
 # Pre-approve the Ruby toolchain for Claude Code sessions.
 provides_perms ruby "Bash(ruby:*)" "Bash(gem:*)" "Bash(bundle:*)" "Bash(bundler:*)" "Bash(rake:*)" "Bash(rspec:*)" "Bash(bin/rails:*)" "Bash(bin/rake:*)" "Bash(bin/rspec:*)" "Bash(bundle exec:*)" "Bash(rails:*)"
-need_host cache.nixos.org     "prebuilt Ruby from the Nix cache"
 want_host rubygems.org        "RubyGems gem downloads"
 want_host index.rubygems.org  "RubyGems compact index"
-
-# Map a requested version to a nixpkgs attribute. nixpkgs ships the unversioned
-# default plus major.minor attrs (ruby_3_3, ruby_3_4, ...), but no patch-level
-# attrs, so a full version like 3.4.9 resolves to its major.minor series and a
-# bare major (3) to the default Ruby for that series.
-cooee_ruby_attr() {  # cooee_ruby_attr <version> -> nixpkgs attribute name
-  local v=$1
-  case "$v" in
-    "")  printf 'ruby' ;;                  # no param -> default Ruby 3
-    *.*) local major=${v%%.*} rest=${v#*.} # major.minor[.patch] -> ruby_<major>_<minor>
-         printf 'ruby_%s_%s' "$major" "${rest%%.*}" ;;
-    *)   printf 'ruby' ;;                  # bare major (e.g. 3) -> default series
-  esac
-}
 
 # The Ruby version the project asks for, or nothing: .ruby-version (as rbenv,
 # asdf and chruby read it — a "ruby-" prefix is dropped), else the Gemfile's
@@ -62,10 +36,6 @@ cooee_ruby_wanted() {  # cooee_ruby_wanted [param]
   if [[ -n "$p" ]]; then printf '%s' "$p"; else cooee_ruby_project_version; fi
 }
 
-# True when Ruby <have> satisfies <want>: same major (want "3"), same
-# major.minor (want "3.4" or "3.4.9" — a patch difference doesn't change the
-# ABI or the gems, and Nix can't pin patch levels anyway), or anything when no
-# version is wanted.
 cooee_ruby_satisfies() {  # cooee_ruby_satisfies <have> <want>
   local have=$1 want=$2
   [[ -z "$want" ]] && return 0
@@ -107,10 +77,6 @@ cooee_present_ruby() {
   [[ -n "$want" ]] && [[ -n "$(cooee_ruby_rbenv_match "$want")" ]]
 }
 
-# A Ruby whose default gem dir we can't write — the Nix store, or a distro Ruby's
-# /var/lib/gems for a non-root user — makes `gem install` / `bundle install`
-# fail with EACCES (or reach for sudo). Give it a writable GEM_HOME under $HOME
-# and put its bin dir on PATH. A no-op for the usual root sandbox.
 cooee_ruby_writable_gem_home() {
   local dir
   dir=$(ruby -e 'print Gem.dir' 2>/dev/null) || return 0
@@ -203,8 +169,6 @@ module_ruby() {
   local want; want=$(cooee_ruby_wanted "${1:-}")
   local src="ruby[${1:-}]"; [[ -z "${1:-}" ]] && src="the project"
 
-  # Already provisioned (warm box) or provided by the cloud base image, and the
-  # right series? Adopt it and skip the redundant Nix install.
   if [[ "${COOEE_FORCE:-0}" != 1 ]] && command -v ruby >/dev/null 2>&1 \
      && cooee_ruby_satisfies "$(cooee_ruby_version_of ruby)" "$want"; then
     ok "ruby: adopted existing $(ruby --version 2>&1) ($(command -v ruby))."
@@ -217,8 +181,6 @@ module_ruby() {
     log "ruby: $(command -v ruby) is Ruby $(cooee_ruby_version_of ruby); ${src} wants ${want}."
   fi
 
-  # The image's rbenv may already have the right series — selecting it is free
-  # and offline, where a Nix Ruby is a download (and ruby-build is a compile).
   local rb
   if [[ "${COOEE_FORCE:-0}" != 1 && -n "$want" ]] && rb=$(cooee_ruby_rbenv_match "$want"); then
     add_env PATH "$rb:$PATH"
@@ -230,9 +192,7 @@ module_ruby() {
     return 0
   fi
 
-  local attr; attr=$(cooee_ruby_attr "$want")
-  log "Installing Ruby ${want:-3 (default)} via Nix (nixpkgs#${attr})..."
-  nix_ensure "$attr" "nixpkgs#${attr}" --accept-flake-config
+  cooee_install_tool "ruby@${want:-3}" ruby
   hash -r
   command -v ruby >/dev/null 2>&1 || die "ruby not on PATH after install."
   ok "ruby ready: $(ruby --version 2>&1)"

@@ -1,23 +1,7 @@
 
-# ===========================================================================
-#  module: android-cli — Google's Android CLI (the agent-first `android` tool)
-#    type     : a single prebuilt binary from Google (NOT a Nix package, NOT a
-#               Claude SKILL.md). The official Android CLI from
-#               developer.android.com/tools/agents — it standardizes agent-driven
-#               Android workflows (scaffold projects, manage AVDs, run Journeys)
-#               and is the entry point to the Android skills + Knowledge Base.
-#               After install we run `android init` to register its agent skill.
 #    software : the `android` binary, downloaded to ~/.local/bin and put on PATH.
 #               It self-bootstraps the rest of its payload on first run.
 #    params   : none.
-#    hosts    : dl.google.com (the binary + its first-run payload)
-#  A one-token install — `curl -fsSL https://env.coo.ee/android-cli | bash`. The
-#  `android` SDK module implies this, so selecting the SDK installs the CLI too.
-#  Standalone (it does NOT pull in the heavyweight Nix SDK): the CLI manages its
-#  own SDK on demand. Pair it with `android` when you want the Nix-built SDK too.
-#  Not a top-level pick: it rides along with `android` (which implies it) or
-#  installs via its own one-liner, but the picker leaves it off the module list.
-# ===========================================================================
 # coo.ee:hidden
 register_module android-cli
 provides_tool android-cli android   # adopt an Android CLI already on PATH
@@ -78,8 +62,6 @@ module_android-cli() {
   mkdir -p "$dir"
 
   log "Downloading the Android CLI ($url_os) from dl.google.com..."
-  # Retried: same class of failure as the Nix installer — a CDN 5xx here would
-  # otherwise take the whole provisioning run down with an opaque curl exit code.
   cooee_fetch "https://dl.google.com/android/cli/latest/${url_os}/android" "$bin" \
     || die "android-cli: download failed after several attempts (is dl.google.com reachable?)."
   chmod +x "$bin"

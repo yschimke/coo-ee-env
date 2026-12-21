@@ -1,7 +1,7 @@
 
 # ===========================================================================
 #  module: agent-plugins — the Compose agent plugins, installed into the agent
-#    type     : agent plugins (NOT Nix packages, NOT bare skills): installed from
+#    type     : agent plugins: installed from
 #               a plugin marketplace, by default yschimke/compose-agent-plugins,
 #               through the agent's own plugin CLI.
 #    software : the compose-render, android-simulator, compose-ui-builder and pr-watch agent plugins.
@@ -371,7 +371,10 @@ PY
 cooee_codex_plugin_installed() {  # <plugin>
   local p="$1" name="$COOEE_AGENT_PLUGINS_MARKETPLACE_NAME"
   if command -v codex >/dev/null 2>&1; then
-    codex plugin list </dev/null 2>/dev/null | grep -qF "${p}@${name}"
+    # The catalog includes available plugins with status "not installed".
+    codex plugin list </dev/null 2>/dev/null | awk -v id="$p@$name" '
+      $1 == id && ($2 == "installed" || ($2 == "installed," && $3 == "enabled") || $2 == "enabled") { found=1 }
+      END { exit !found }'
     return
   fi
   local codex_home="${CODEX_HOME:-$HOME/.codex}"
@@ -411,35 +414,41 @@ cooee_codex_cloud_install_plugin() {  # <source_dir> <plugin>
     mkdir -p "$codex_home/.cooee-plugins"
     : > "$codex_home/.cooee-plugins/$p"
     ok "agent-plugins: installed $p into ${codex_home/#$HOME/\~}/ (Codex cloud)."
+  else
+    return 1
   fi
 }
 
 cooee_codex_plugins_install() {  # <plugin> ...
   cooee_agent_present codex || return 0
+  local failed=0
   if ! command -v codex >/dev/null 2>&1; then
     local src_dir p
     if ! src_dir="$(cooee_agent_plugins_fetch_marketplace)"; then
       log "agent-plugins: Codex has no 'codex' CLI on PATH here; add the marketplace with 'codex plugin marketplace add $COOEE_AGENT_PLUGINS_MARKETPLACE'."
-      return 0
+      return 1
     fi
     for p in "$@"; do
-      cooee_codex_cloud_install_plugin "$src_dir" "$p" || true
+      cooee_codex_cloud_install_plugin "$src_dir" "$p" || failed=1
     done
-    return 0
+    return "$failed"
   fi
   local name="$COOEE_AGENT_PLUGINS_MARKETPLACE_NAME" p
   if ! codex plugin marketplace add "$COOEE_AGENT_PLUGINS_MARKETPLACE" </dev/null >/dev/null 2>&1 \
      && ! codex plugin list </dev/null 2>/dev/null | grep -q "@$name"; then
     warn "agent-plugins: 'codex plugin marketplace add $COOEE_AGENT_PLUGINS_MARKETPLACE' failed; enable the plugins from /plugins in Codex."
-    return 0
+    return 1
   fi
   for p in "$@"; do
-    if codex plugin add "$p@$name" </dev/null >/dev/null 2>&1; then
+    cooee_codex_plugin_installed "$p" && continue
+    if codex plugin add "$p@$name" </dev/null >/dev/null && cooee_codex_plugin_installed "$p"; then
       ok "agent-plugins: installed $p@$name (Codex)."
     else
       warn "agent-plugins: 'codex plugin add $p@$name' failed; enable it from /plugins in Codex."
+      failed=1
     fi
   done
+  return "$failed"
 }
 
 # Antigravity: use `agy plugin install` + `enable` when the CLI is present; in
