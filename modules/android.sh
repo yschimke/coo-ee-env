@@ -170,6 +170,21 @@ cooee_android_pin_sdk_dir() {  # cooee_android_pin_sdk_dir <sdk dir>
   (( pinned )) || log "android: no Gradle build found in the local checkouts; nothing to pin sdk.dir into."
 }
 
+# A writable SDK view may still point at read-only component directories.
+# Check the nearest existing parent too, before staging command-line tools.
+cooee_android_can_extend() {
+  local root=$1 dir
+  while [[ ! -e "$root" ]]; do
+    [[ ! -L "$root" ]] || return 1
+    root=$(dirname "$root")
+  done
+  [[ -d "$root" && -w "$root" && -x "$root" ]] || return 1
+  for dir in "$1"/{cmdline-tools,platforms,build-tools,platform-tools,emulator,system-images,licenses}; do
+    [[ -e "$dir" || -L "$dir" ]] || continue
+    [[ -d "$dir" && -w "$dir" && -x "$dir" ]] || return 1
+  done
+}
+
 cooee_android_publish_sdk() {  # cooee_android_publish_sdk <sdk dir> -> published dir
   local sdk="$1"
 
@@ -307,6 +322,17 @@ module_android() {
   log "Installing Android SDK (platforms: ${all_levels[*]}; build-tools ${COOEE_ANDROID_BUILD_TOOLS}$( (( want_emu )) && printf '; emulator + system images' )) ..."
   sdk="${sdk:-${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}}"
   local manager="$sdk/cmdline-tools/latest/bin/sdkmanager" tmp
+  if ! cooee_android_can_extend "$sdk"; then
+    local fallback="${XDG_DATA_HOME:-$HOME/.local/share}/coo-ee/android-sdk"
+    cooee_android_can_extend "$fallback" || die "android: cannot extend $sdk or $fallback"
+    log "android: $sdk is read-only, installing requested packages in $fallback"
+    sdk=$fallback
+    mkdir -p "$sdk"
+    # An existing manager can target another SDK via --sdk_root.
+    if [[ -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+      manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+    fi
+  fi
   if [[ ! -x "$manager" ]]; then
     if command -v sdkmanager >/dev/null; then
       manager=$(command -v sdkmanager)
@@ -323,6 +349,9 @@ module_android() {
     fi
   fi
   local packages=(platform-tools "build-tools;$COOEE_ANDROID_BUILD_TOOLS") kind abi=x86_64
+  if [[ ! -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+    packages+=("cmdline-tools;latest")
+  fi
   for l in "${all_levels[@]}"; do packages+=("platforms;android-$l"); done
   if (( want_emu )); then
     packages+=(emulator)
@@ -340,6 +369,9 @@ module_android() {
   for l in "${all_levels[@]}"; do
     [[ -d "$sdk/platforms/android-$l" ]] || die "Missing Android $l. Check SDK licenses with sdkmanager --licenses."
   done
+
+  [[ -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]] ||
+    die "android: missing command-line tools in $sdk after installation"
 
   # Publish a conventional, guessable view of the SDK (symlinks +
   # a cmdline-tools/latest alias) and point ANDROID_HOME / sdk.dir / PATH at it,

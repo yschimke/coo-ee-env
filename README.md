@@ -205,7 +205,9 @@ just warns and is skipped, so one typo doesn't fail the whole environment.
 
 The installer checks `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the project's
 `local.properties`, adb and conventional SDK directories. It uses sdkmanager
-to add missing platforms, build tools and optional emulator images. Without an
+to add missing platforms, build tools and optional emulator images. If the SDK
+or its component directories are read-only, missing packages trigger a separate
+installation in `${XDG_DATA_HOME:-~/.local/share}/coo-ee/android-sdk`. Without an
 SDK, Linux hosts get Google's checksum-verified command-line tools under
 `~/Android/Sdk`. Provide Java and unzip, or include `java` in the request and
 install unzip on the host. Review Google's licenses with `sdkmanager --licenses`
