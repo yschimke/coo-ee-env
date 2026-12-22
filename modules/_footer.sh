@@ -182,6 +182,11 @@ main() {
     ( set -e; "module_$m" "${args[@]}" ) <&0 &
     if wait "$!"; then
       . "$COOEE_PROFILE"
+      # A best-effort module warns and returns 0 when its download fails. Don't
+      # call that installed when the command it provides still isn't there.
+      if [[ $state == installed && -n "${_PROVIDES_CMD[$m]:-}" ]] && ! module_present "$m"; then
+        state="incomplete: ${_PROVIDES_CMD[$m]} is missing (see the warnings above)"
+      fi
     else
       failed[$m]=failed
       state=failed

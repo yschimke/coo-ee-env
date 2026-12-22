@@ -33,6 +33,21 @@ test("a failed prerequisite blocks only its dependants and leaves no success sta
   assert.ok(!fs.existsSync(path.join(result.home, ".config/coo-ee/provisioned")));
 });
 
+test("a module that ends without its command is reported incomplete, not installed", t => {
+  const result = run(t, "android-simulator,go", `
+    check_preconditions() { :; }
+    module_java() { :; }
+    module_android() { :; }
+    module_android-simulator() { warn "installer failed"; }
+    module_go() { mkdir -p "$HOME/bin"; printf '#!/bin/sh\\n' > "$HOME/bin/go"; chmod +x "$HOME/bin/go"; add_env PATH "$HOME/bin:$PATH"; }
+    main
+  `);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /android-simulator incomplete: android-simulator is missing/);
+  assert.doesNotMatch(result.stderr, /android-simulator installed/);
+  assert.match(result.stderr, /go installed/);
+});
+
 test("a plugin-only request needs no tool resolver and can reuse its profile", t => {
   const result = run(t, "agent-plugins", `
     check_preconditions() { :; }
