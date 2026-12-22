@@ -7,8 +7,9 @@
 // Run with: node --test
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
+const { execFile, execFileSync } = require("node:child_process");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { render } = require("../api/env/render");
@@ -82,6 +83,26 @@ test("the hook replaces an earlier request's coo.ee hook and keeps unrelated one
     "curl -fsSL https://env.coo.ee/java,node | bash || echo 'coo.ee/env: setup skipped (offline or host not allowlisted)' >&2",
   ]);
   assert.ok(cmds.includes("echo mine"), "a non-coo.ee hook is left alone");
+});
+
+test("a hook for a request with params can be fetched, and reads back as the same request", async (t) => {
+  const segment = "android[36,37.0],java[17,21],skills[a/b@v1]";
+  const urls = [];
+  const server = http.createServer((req, res) => { urls.push(req.url); res.end("echo hook-ran\n"); });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const home = scratch("home");
+  const extra = { COOEE_BASE_URL: `http://127.0.0.1:${server.address().port}`, COOEE_HOOK_SEGMENT: segment, NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" };
+  evalIn("base", "cooee_install_session_hook", home, extra);
+  const settings = JSON.parse(fs.readFileSync(path.join(home, ".claude", "settings.json"), "utf8"));
+  const command = settings.hooks.SessionStart[0].hooks[0].command;
+  const out = await new Promise((resolve, reject) =>
+    execFile("bash", ["-c", command], { env: env(home, extra) }, (err, stdout) => (err ? reject(err) : resolve(stdout))));
+  assert.equal(out, "hook-ran\n");
+  assert.equal(urls.length, 1);
+  assert.equal(urls[0].split("/").length, 2, "one path segment, which is all the service routes");
+  assert.equal(decodeURIComponent(urls[0]), `/${segment}`);
+  assert.equal(evalIn("base", "cooee_previous_segment", home, extra), segment);
 });
 
 // A full run of `node` (adopted, nothing installed) on a box an earlier `java`
