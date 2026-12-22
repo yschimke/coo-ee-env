@@ -29,7 +29,8 @@ if [[ -n "${COO_MAVEN_URL:-}" ]]; then
   unset _cooee_cache_host
 fi
 want_host api.foojay.io        "Java distro metadata for Gradle toolchains"
-want_host api.adoptium.net     "JDK/toolchain provisioning API"
+want_host mise-java.jdx.dev     "JDK download metadata for a JDK the box doesn't already have (api.adoptium.net is the fallback)"
+want_host api.adoptium.net     "JDK/toolchain provisioning API; the fallback source for a missing Temurin JDK"
 want_host cdn.azul.com         "Azul Zulu JDK builds for Gradle toolchain provisioning"
 want_host download.java.net    "OpenJDK reference builds (a Gradle toolchain provisioning source)"
 want_host jitpack.io           "dependencies published via JitPack"
@@ -107,6 +108,56 @@ cooee_link_jdk_typical() {  # <java_home> <major>
   ln -sfn "$home" "$link" && ok "java: linked $link -> $home (Gradle toolchain auto-detection + guessable path)."
 }
 
+# Install a Temurin major straight from Adoptium, checksum-verified, for a box
+# whose allowlist blocks mise-java.jdx.dev (the metadata host mise resolves JDKs
+# through). Needs api.adoptium.net plus the GitHub release hosts mise itself
+# already came from. Puts the JDK's bin on PATH, as cooee_install_tool does.
+cooee_install_temurin_adoptium() {  # <major>
+  local major="$1" os arch root="${XDG_DATA_HOME:-$HOME/.local/share}/coo-ee"
+  case "$(uname -s)" in Linux) os=linux ;; Darwin) os=mac ;; *) return 1 ;; esac
+  case "$(uname -m)" in x86_64) arch=x64 ;; aarch64|arm64) arch=aarch64 ;; *) return 1 ;; esac
+
+  local tmp pkg url sum home dest="$root/temurin-$major"
+  mkdir -p "$root" || return 1
+  tmp=$(mktemp -d "$root/download.XXXXXX") || return 1
+  if ! cooee_fetch "https://api.adoptium.net/v3/assets/latest/$major/hotspot?architecture=$arch&image_type=jdk&os=$os&vendor=eclipse" "$tmp/assets.json" 2; then
+    rm -rf "$tmp"; return 1
+  fi
+  # Only the "package" object: macOS assets also carry an "installer" with its
+  # own link and checksum. No jq, which a bare box may not have.
+  pkg=$(sed -n '/"package"[[:space:]]*:/,/}/p' "$tmp/assets.json")
+  url=$(sed -n 's/^[[:space:]]*"link"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<< "$pkg" | head -1)
+  sum=$(sed -n 's/^[[:space:]]*"checksum"[[:space:]]*:[[:space:]]*"\([0-9a-f]*\)".*/\1/p' <<< "$pkg" | head -1)
+  if [[ "$url" != https://* || -z "$sum" ]]; then
+    warn "java: Adoptium lists no Temurin $major JDK for $os/$arch."
+    rm -rf "$tmp"; return 1
+  fi
+  if ! { cooee_fetch "$url" "$tmp/jdk.tar.gz" && cooee_verify_sha256 "$tmp/jdk.tar.gz" "$sum" \
+         && mkdir "$tmp/jdk" && tar xzf "$tmp/jdk.tar.gz" -C "$tmp/jdk" --strip-components=1; }; then
+    rm -rf "$tmp"; return 1
+  fi
+  home="$tmp/jdk"; [[ "$os" == mac ]] && home+=/Contents/Home
+  if [[ "$(cooee_jdk_major "$home")" != "$major" ]]; then
+    warn "java: the Adoptium download is not a JDK $major."
+    rm -rf "$tmp"; return 1
+  fi
+  if ! { rm -rf "$dest" && mv "$tmp/jdk" "$dest"; }; then rm -rf "$tmp"; return 1; fi
+  rm -rf "$tmp"
+  add_env PATH "$dest${home#"$tmp/jdk"}/bin:$PATH"
+}
+
+# Install one Temurin major and expose it as ~/.jdks/cooee-<major>.
+cooee_install_jdk() {  # <major>
+  local v="$1" home
+  if ! cooee_install_tool "java@temurin-$v" java; then
+    warn "java: couldn't install JDK $v through mise (is mise-java.jdx.dev allowed?); trying Adoptium."
+    cooee_install_temurin_adoptium "$v" || return 1
+  fi
+  home=$(dirname "$(dirname "$(command -v java)")")
+  [[ "$(cooee_jdk_major "$home")" == "$v" ]] || { warn "java: expected JDK $v at $home"; return 1; }
+  mkdir -p "$HOME/.jdks" && ln -sfn "$home" "$HOME/.jdks/cooee-$v"
+}
+
 module_java() {
   # Requested JDK majors come from the request params (java[17,21]).
   local -a versions=("$@")
@@ -114,7 +165,12 @@ module_java() {
   # With no explicit param, default to BOTH LTS majors this fleet builds against
   # (17 and 21) plus any distinct toolchain major the project pins — a box that
   # ships only one of them makes half the builds fail. See cooee_java_default_versions.
+  # A major nobody asked for by name (not requested, not pinned) is optional: see
+  # the install loop below.
+  local defaulted=0 pinned=""
   if (( ! ${#versions[@]} )); then
+    defaulted=1
+    pinned=$(cooee_java_project_version)
     mapfile -t versions < <(cooee_java_default_versions)
     log "java: no JDK requested; defaulting to 17 + 21 (plus any project-pinned toolchain)."
   fi
@@ -141,12 +197,18 @@ module_java() {
   if (( ${#to_install[@]} )); then
     log "Installing missing Temurin JDK(s) (${to_install[*]}) locally..."
     for v in "${to_install[@]}"; do
-      cooee_install_tool "java@temurin-$v" java
-      home=$(dirname "$(dirname "$(command -v java)")")
-      [[ "$(cooee_jdk_major "$home")" == "$v" ]] || die "Expected JDK $v at $home"
-      mkdir -p "$HOME/.jdks"
-      ln -sfn "$home" "$HOME/.jdks/cooee-$v"
+      cooee_install_jdk "$v" && continue
+      (( defaulted )) && [[ "$v" != "$pinned" ]] \
+        || die "java: couldn't install JDK $v. Allow mise-java.jdx.dev, or api.adoptium.net with github.com and release-assets.githubusercontent.com."
+      warn "java: couldn't install JDK $v, one of the defaults; continuing without it. Name the JDKs you need (e.g. java[21]) to choose, or allow mise-java.jdx.dev and re-run with COOEE_FORCE=1."
     done
+    # Carry on with the majors the box really has; none at all is still a failure.
+    local -a available=()
+    for v in "${versions[@]}"; do
+      cooee_jdk_home_for_major "$v" >/dev/null && available+=("$v")
+    done
+    (( ${#available[@]} )) || die "java: no JDK could be installed and none is present."
+    versions=("${available[@]}")
   else
     ok "java: all required JDK(s) (${versions[*]}) already present; nothing to install."
   fi

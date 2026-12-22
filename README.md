@@ -139,9 +139,12 @@ the version file in the gradle directory, `gradle/gradle-daemon-jvm.properties`
 (the file Gradle's [Daemon JVM
 criteria](https://docs.gradle.org/current/userguide/gradle_daemon.html#sec:daemon_jvm_criteria)
 reads to choose the daemon's JDK) — so the env provisions exactly what
-`./gradlew` will run on. With no such marker it defaults to 21 (the current LTS),
-or 17 + 21 when `android` is also being installed (AGP/Gradle pins 17 while app
-code targets 21). An explicit `java[…]` always overrides the detection.
+`./gradlew` will run on, alongside the defaults, 17 + 21 (AGP/Gradle pins 17 while
+app code targets 21). An explicit `java[…]` always overrides the detection.
+A JDK the box lacks is resolved through `mise-java.jdx.dev`, or through
+`api.adoptium.net` when that host is blocked. If neither can supply a default JDK
+and the other one is present, `java` warns and carries on; a JDK you requested or
+your project pins still fails the module.
 `android[30,36,wear-33]` installs those platform API levels (with their
 `build-tools`), and `android-emulator[36,wear-33]` installs the matching
 `emulator` system images — both built into the SDK by `androidenv` (see
