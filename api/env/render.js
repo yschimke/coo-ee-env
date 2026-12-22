@@ -216,6 +216,16 @@ function shQuote(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
+// The requested module list from a function's query. It normally arrives as the
+// path segment (`modules`). A URL with a raw slash in brackets, such as
+// skills[owner/repo], spans several segments, so vercel.json sends it to the
+// placeholder segment `request` with the whole list in `path`.
+function requestSegment(query) {
+  const { modules, path: list } = query || {};
+  if (modules === "request" && list) return String(list);
+  return modules || "";
+}
+
 // render(segment) -> { status, contentType, body, canonical }
 function render(segment) {
   const allowed = allowedModules();
@@ -278,6 +288,7 @@ function render(segment) {
 
 module.exports = {
   render,
+  requestSegment,
   canonicalize,
   entryToString,
   allowedModules,

@@ -3,7 +3,7 @@
 // Wires the pure renderer to HTTP. The dynamic segment arrives as
 // req.query.modules (e.g. "java,android"). See ../../README.md.
 
-const { render } = require("./render");
+const { render, requestSegment } = require("./render");
 const { renderDevcontainer } = require("./devcontainer");
 
 // A flag is truthy on presence (?flag or ?flag=1); an explicit 0/false/off
@@ -43,7 +43,7 @@ function pickBase(query) {
 }
 
 module.exports = (req, res) => {
-  const seg = req.query && req.query.modules ? req.query.modules : "";
+  const seg = requestSegment(req.query);
   let out;
   try {
     out = wantsDevcontainer(req.query)
