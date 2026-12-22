@@ -468,9 +468,12 @@ and the skills linked as before.
 releases on first use, so `compose` fetches it during setup into
 `~/.cache/composeai/preview-mcp/`; the CLI falls back to that copy whenever it
 cannot look up a newer release. A cloud sandbox whose GitHub proxy reaches only
-the repositories attached to the session refuses that download (HTTP 403), and
-the setup log says so: add `yschimke/compose-preview-mcp` to the environment or
-session. Until a copy is cached, each session's hook tries again.
+the repositories attached to the session refuses the newest-release lookup (HTTP
+403) but not the download itself, so setup then reads the version from that
+repository's release manifest on `raw.githubusercontent.com` and fetches it by
+name. If that fails too, the setup log says so: add
+`yschimke/compose-preview-mcp` to the environment or session. Until a copy is
+cached, each session's hook tries again.
 `COOEE_NO_COMPOSE_MCP=1` skips it.
 
 A plugin installed from the SessionStart hook loads from the next session on;

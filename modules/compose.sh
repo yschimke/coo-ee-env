@@ -13,6 +13,7 @@ want_host release-assets.githubusercontent.com "Release assets for missing tools
 need_host github.com      "git clone of the compose-preview skill repo"
 want_host api.github.com "the compose-preview CLI's latest release (COOEE_NO_COMPOSE_CLI=1 to skip)"
 want_host release-assets.githubusercontent.com "the compose-preview CLI release tarball"
+want_host raw.githubusercontent.com "the MCP server's current version, when GitHub refuses the release lookup"
 
 # The skill source is overridable for forks/pins, but defaults to the canonical
 # repo + skill name.
@@ -135,12 +136,23 @@ cooee_compose_render_link() {  # <bin dir>
 # yschimke/compose-preview-mcp's releases, and the CLI fetches it on first use.
 # Fetch it here instead: in a cloud sandbox whose GitHub proxy only reaches the
 # repositories attached to the session, that first use 403s and the MCP server
-# dies at startup with no visible reason. Done at setup, a blocked fetch is a
-# warning that names the cause, and a fetched copy keeps working later: the CLI
-# falls back to the newest cached server when it cannot look up the newest
-# release. `serve` with stdin closed fetches, starts and exits at once. Best
+# dies at startup with no visible reason. The refusal covers the "newest release"
+# lookup, not the download of a named release, so on failure this retries with
+# the version named by the repository's release manifest. A fetched copy keeps
+# working later: the CLI falls back to the newest cached server when it cannot
+# look up the newest release. A fetch that still fails is a warning that names the
+# cause. `serve` with stdin closed fetches, starts and exits at once. Best
 # effort; also run on the fast path until a copy is cached. Opt out with
 # COOEE_NO_COMPOSE_MCP=1.
+COOEE_COMPOSE_MCP_REPO="${COOEE_COMPOSE_MCP_REPO:-yschimke/compose-preview-mcp}"
+
+# The MCP server's current version, from release-please's manifest on main.
+cooee_compose_mcp_manifest_version() {
+  curl -fsSL --retry 2 --max-time 30 \
+    "https://raw.githubusercontent.com/${COOEE_COMPOSE_MCP_REPO}/main/.release-please-manifest.json" 2>/dev/null \
+    | sed -n 's/.*"\."[[:space:]]*:[[:space:]]*"\([0-9][0-9A-Za-z.-]*\)".*/\1/p' | head -n 1
+}
+
 cooee_compose_mcp_server() {
   [[ "${COOEE_NO_COMPOSE_MCP:-0}" == 1 || "${COOEE_NO_COMPOSE_CLI:-0}" == 1 ]] && return 0
   command -v compose-preview >/dev/null 2>&1 || return 0
@@ -149,10 +161,17 @@ cooee_compose_mcp_server() {
     return 0
   fi
   log "compose: fetching the compose-preview MCP server (yschimke/compose-preview-mcp)..."
-  local out rc=0
+  local out version rc=0
   local -a limit=()
   command -v timeout >/dev/null 2>&1 && limit=(timeout 600)
   out=$(cd "$HOME" && "${limit[@]}" compose-preview mcp serve </dev/null 2>&1) || rc=$?
+  if [[ -z "${COMPOSE_PREVIEW_MCP_VERSION:-}" ]] \
+    && ! compgen -G "$cache/*/bin/compose-preview-mcp" >/dev/null \
+    && version=$(cooee_compose_mcp_manifest_version) && [[ -n "$version" ]]; then
+    log "compose: could not look up the newest MCP server; fetching $version by name..."
+    rc=0
+    out+=$'\n'$(cd "$HOME" && COMPOSE_PREVIEW_MCP_VERSION="$version" "${limit[@]}" compose-preview mcp serve </dev/null 2>&1) || rc=$?
+  fi
   if compgen -G "$cache/*/bin/compose-preview-mcp" >/dev/null; then
     ok "compose: MCP server cached under ${cache/#$HOME/\~}."
     return 0
