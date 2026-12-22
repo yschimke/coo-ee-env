@@ -3,7 +3,11 @@
     { "source": "/env/recommend/:modules", "destination": "/api/env/recommend/:modules" },
     { "source": "/recommend/:modules", "destination": "/api/env/recommend/:modules" },
     { "source": "/env/:modules", "destination": "/api/env/:modules" },
-    { "source": "/:modules", "destination": "/api/env/:modules" }
+    { "source": "/:modules", "destination": "/api/env/:modules" },
+    { "source": "/env/recommend/:path([^/]*(?:\\[|%5B|%5b).*)", "destination": "/api/env/recommend/request?path=:path" },
+    { "source": "/recommend/:path([^/]*(?:\\[|%5B|%5b).*)", "destination": "/api/env/recommend/request?path=:path" },
+    { "source": "/env/:path([^/]*(?:\\[|%5B|%5b).*)", "destination": "/api/env/request?path=:path" },
+    { "source": "/:path([^/]*(?:\\[|%5B|%5b).*)", "destination": "/api/env/request?path=:path" }
   ],
   "functions": {
     "api/env/[modules].js": {

@@ -14,6 +14,8 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 
+const { resolve } = require("./routes.js");
+
 const ROOT = path.join(__dirname, "..");
 const PUBLIC = path.join(ROOT, "public");
 
@@ -58,10 +60,6 @@ const server = http.createServer((req, res) => {
   if ((m = p.match(/^\/api\/env\/recommend\/(.+)$/))) return dispatch(recommendHandler, m[1], req, res, q);
   if ((m = p.match(/^\/api\/env\/(.+)$/))) return dispatch(renderHandler, m[1], req, res, q);
 
-  // --- pretty rewrites from vercel.json (recommend before env before bare) ---
-  if ((m = p.match(/^\/(?:env\/)?recommend\/(.+)$/))) return dispatch(recommendHandler, m[1], req, res, q);
-  if ((m = p.match(/^\/env\/(.+)$/))) return dispatch(renderHandler, m[1], req, res, q);
-
   // --- static files in public/ ("/" -> index.html) --------------------------
   const rel = p === "/" ? "/index.html" : p;
   const file = path.join(PUBLIC, path.normalize(rel));
@@ -69,8 +67,13 @@ const server = http.createServer((req, res) => {
     return serveStatic(res, file);
   }
 
-  // --- catch-all: bare /:modules -> render (the curl one-liner / "view" link) -
-  if ((m = p.match(/^\/([^/]+)$/))) return dispatch(renderHandler, m[1], req, res, q);
+  // --- pretty rewrites, straight from vercel.json (after static, as deployed) -
+  const route = resolve(u.pathname);
+  if (route) {
+    const handler = route.fn === "recommend" ? recommendHandler : renderHandler;
+    req.query = { ...Object.fromEntries(q), ...route.query };
+    return handler(req, res);
+  }
 
   res.statusCode = 404;
   res.setHeader("content-type", "text/plain; charset=utf-8");
