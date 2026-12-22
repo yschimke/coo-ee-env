@@ -16,7 +16,8 @@ module_tools() {
   local installed=0 failed=0 tool match
   for tool in "${want[@]}"; do
     if [[ ! "$tool" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-      die "tools: invalid package name '$tool'."
+      cooee_error "tools: invalid package name '$tool'."
+      failed=$((failed + 1)); continue
     fi
     match=${_TOOL_CMD_ALIAS[$tool]:-$tool}
     [[ "$tool" != fd-find ]] || tool=fd
@@ -24,11 +25,11 @@ module_tools() {
     if command -v "$match" >/dev/null || cooee_install_tool "$tool" "$match"; then
       installed=$((installed + 1))
     else
-      warn "tools: could not install '$tool'."
+      cooee_error "tools: could not install '$tool'."
       failed=$((failed + 1))
     fi
   done
 
   ok "tools: ${installed} installed/present, ${failed} failed (requested ${#want[@]})."
-  (( failed == 0 )) || die "tools: some packages failed; see the messages above."
+  (( failed == 0 ))
 }

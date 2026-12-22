@@ -17,7 +17,7 @@ module_rust() {
     return 0
   fi
   log "Installing Rust (rustc + cargo) locally..."
-  cooee_install_tool rust rustc
+  cooee_install_tool rust rustc || die "rust: couldn't install rust (see above; it needs github.com and the runtime's own download host)."
   command -v cargo >/dev/null 2>&1 || die "cargo not on PATH after install."
   ok "rust ready: $(rustc --version 2>/dev/null) / $(cargo --version 2>/dev/null)"
 }

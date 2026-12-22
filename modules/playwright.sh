@@ -59,14 +59,20 @@ module_playwright() {
     ok "playwright: adopted existing $(playwright-cli --version 2>/dev/null || echo playwright-cli) ($(command -v playwright-cli))."
   else
     log "Installing @playwright/cli@${version} via npm (global prefix $prefix)..."
-    npm install -g "@playwright/cli@${version}" 1>&2 || die "playwright: 'npm install -g @playwright/cli@${version}' failed."
-    command -v playwright-cli >/dev/null 2>&1 || die "playwright: playwright-cli not on PATH after install (expected under $prefix/bin)."
-    ok "playwright ready: $(playwright-cli --version 2>/dev/null || echo playwright-cli)"
+    if ! npm install -g "@playwright/cli@${version}" 1>&2; then
+      cooee_error "playwright: 'npm install -g @playwright/cli@${version}' failed."
+    elif ! command -v playwright-cli >/dev/null 2>&1; then
+      cooee_error "playwright: playwright-cli not on PATH after install (expected under $prefix/bin)."
+    else
+      ok "playwright ready: $(playwright-cli --version 2>/dev/null || echo playwright-cli)"
+    fi
   fi
 
-  if [[ "$download" == 1 ]]; then
+  # The CLI downloads the browsers; without it, only the alignment below is left.
+  if [[ "$download" == 1 ]] && command -v playwright-cli >/dev/null 2>&1; then
     log "Downloading Playwright browsers via the CLI (into $src)..."
-    PLAYWRIGHT_BROWSERS_PATH="$src" playwright-cli install-browser 1>&2 || die "playwright: 'playwright-cli install-browser' failed — install the missing OS libraries and re-run."
+    PLAYWRIGHT_BROWSERS_PATH="$src" playwright-cli install-browser 1>&2 \
+      || cooee_error "playwright: 'playwright-cli install-browser' failed — install the missing OS libraries and re-run."
     cooee_playwright_view_init "$src"
   fi
 
@@ -228,8 +234,7 @@ cooee_playwright_align_one() {  # cooee_playwright_align_one <playwright-core di
   fi
 
   if [[ "${COOEE_PLAYWRIGHT_ALIAS:-1}" == 0 ]]; then
-    warn "playwright: Playwright $ver needs ${missing[*]}, which isn't on this box and couldn't be downloaded"
-    warn "(allowlist cdn.playwright.dev), and COOEE_PLAYWRIGHT_ALIAS=0 forbids aliasing a nearby build. Browser tests will fail to launch."
+    cooee_incomplete "playwright: Playwright $ver needs ${missing[*]}, which isn't on this box and couldn't be downloaded (allowlist cdn.playwright.dev), and COOEE_PLAYWRIGHT_ALIAS=0 forbids aliasing a nearby build. Browser tests will fail to launch."
     return 0
   fi
   local m kind rev from
@@ -238,7 +243,7 @@ cooee_playwright_align_one() {  # cooee_playwright_align_one <playwright-core di
     if from=$(cooee_playwright_alias "$kind" "$rev"); then
       warn "playwright: aliased $m -> $from for Playwright $ver (cdn.playwright.dev unreachable)."
     else
-      warn "playwright: Playwright $ver needs $m and there's no $kind build on this box to stand in for it."
+      cooee_incomplete "playwright: Playwright $ver needs $m and there's no $kind build on this box to stand in for it."
     fi
   done
   if [[ -z "${_COOEE_PW_ALIAS_NOTED:-}" ]]; then

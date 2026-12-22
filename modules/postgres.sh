@@ -89,11 +89,11 @@ cooee_pg_ensure_role() {  # cooee_pg_ensure_role <bindir> <os user> <socket dir>
   local -a psql=("$1/psql" -h "$3" -p "$COOEE_PG_PORT" -U postgres -d postgres -qtAX -v ON_ERROR_STOP=1)
   cooee_pg_as "$2" "${psql[@]}" \
       -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$me') THEN CREATE ROLE \"$me\" SUPERUSER LOGIN; END IF; END \$\$;" >&2 \
-    || { warn "postgres: couldn't create a superuser role for '$me'."; return 0; }
+    || { cooee_incomplete "postgres: couldn't create a superuser role for '$me'."; return 0; }
   # CREATE DATABASE can't run inside DO, so check first.
   if [[ -z "$(cooee_pg_as "$2" "${psql[@]}" -c "SELECT 1 FROM pg_database WHERE datname = '$me'")" ]]; then
     cooee_pg_as "$2" "${psql[@]}" -c "CREATE DATABASE \"$me\" OWNER \"$me\"" >&2 \
-      || warn "postgres: couldn't create a '$me' database."
+      || cooee_incomplete "postgres: couldn't create a '$me' database."
   fi
 }
 

@@ -146,7 +146,7 @@ module_dotfiles() {
 
   if ! command -v git >/dev/null 2>&1; then
     log "git not found; installing locally..."
-    cooee_install_tool git git
+    cooee_install_tool git git || true   # checked next
   fi
   command -v git >/dev/null 2>&1 || die "git not on PATH; cannot install dotfiles."
 
@@ -161,9 +161,9 @@ module_dotfiles() {
     spec=${src%@*}; ref=""
     [[ "$src" == *@* ]] && ref=${src##*@}
     case "$spec" in
-      */*/*) warn "skipping '$src' — expected owner/repo[@ref], not a path"; continue ;;
+      */*/*) cooee_error "skipping '$src' — expected owner/repo[@ref], not a path"; continue ;;
       */*) : ;;
-      *) warn "skipping '$src' — expected owner/repo[@ref]"; continue ;;
+      *) cooee_error "skipping '$src' — expected owner/repo[@ref]"; continue ;;
     esac
     repo="$spec"
     slug=${repo//\//-}
@@ -181,10 +181,10 @@ module_dotfiles() {
       if [[ -n "$ref" ]]; then
         git clone --quiet --depth 1 --branch "$ref" "https://github.com/$repo" "$dest" \
           || git clone --quiet --depth 1 "https://github.com/$repo" "$dest" \
-          || { warn "clone failed for $repo"; continue; }
+          || { cooee_error "clone failed for $repo"; continue; }
       else
         git clone --quiet --depth 1 "https://github.com/$repo" "$dest" \
-          || { warn "clone failed for $repo"; continue; }
+          || { cooee_error "clone failed for $repo"; continue; }
       fi
     fi
 

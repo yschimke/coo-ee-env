@@ -87,8 +87,7 @@ cooee_swift_system_deps() {  # cooee_swift_system_deps <post-install file>
   if cooee_sudo bash "$f" >&2; then
     ok "swift: system libraries installed."
   else
-    warn "swift: couldn't install the toolchain's system libraries (no root/sudo, or the"
-    warn "distro mirror is blocked). Run this as root, or builds may fail to link:"
+    cooee_incomplete "swift: couldn't install the toolchain's system libraries (no root/sudo, or the distro mirror is blocked). Run this as root, or builds may fail to link: $(paste -sd' ' "$f")"
     sed 's/^/    /' "$f" >&2
   fi
 }

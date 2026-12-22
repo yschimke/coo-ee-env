@@ -138,5 +138,5 @@ test("COOEE_NO_NSS_CA=1 opts out", () => {
 
 test("the footer runs it on both the full and the fast path", () => {
   const footer = fs.readFileSync(path.join(__dirname, "../modules/_footer.sh"), "utf8");
-  assert.equal((footer.match(/^\s*cooee_trust_cas_in_nss\b/gm) || []).length, 2);
+  assert.equal((footer.match(/^\s*(cooee_finalize )?cooee_trust_cas_in_nss\b/gm) || []).length, 2);
 });

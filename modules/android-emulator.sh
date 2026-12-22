@@ -68,8 +68,6 @@ module_android-emulator() {
     ok "android-emulator: $(emulator -version 2>/dev/null | head -1 || echo emulator) ready ($(command -v emulator))."
     (( ${#images[@]} )) && ok "android-emulator: system images for ${images[*]} installed with the SDK."
   else
-    warn "android-emulator: no 'emulator' on PATH — the adopted SDK may not include"
-    warn "it. Re-run with COOEE_FORCE=1 to build a complete SDK (emulator + system"
-    warn "images) locally, or add the emulator to your existing SDK."
+    cooee_error "android-emulator: no 'emulator' on PATH. Re-run with COOEE_FORCE=1, or add the emulator to your existing SDK."
   fi
 }
