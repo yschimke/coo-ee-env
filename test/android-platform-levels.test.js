@@ -53,7 +53,9 @@ exit 1
     `cooee_sdk_is_complete() { return 1; }
      args=(); [[ -n "\${_MODULE_PARAMS[android]:-}" ]] && IFS="," read -r -a args <<< "\${_MODULE_PARAMS[android]}"
      module_android "\${args[@]}" || true`,
-    { ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk, HOME: home, ...env },
+    // Keep the sdk.dir pin off the real checkouts beside this one: it would
+    // point their Gradle builds at this stub.
+    { ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk, HOME: home, COOEE_CHECKOUTS_DIR: home, CLAUDE_PROJECT_DIR: home, ...env },
   );
   const expr = fs.readFileSync(capture, "utf8");
   return {
