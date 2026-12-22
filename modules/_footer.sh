@@ -213,6 +213,13 @@ main() {
     if (( rc )) || cooee_has_error "$m"; then
       failed[$m]=failed
       state=failed
+    elif [[ $state == installed && -n "${_PROVIDES_CMD[$m]:-}" ]] && ! module_present "$m"; then
+      # A best-effort module returns 0 when its download fails. Don't call that
+      # installed when the command it provides still isn't there, and list it
+      # below if the module itself didn't.
+      state="incomplete: ${_PROVIDES_CMD[$m]} is missing"
+      grep -qF $'\t'"$m"$'\t' "$COOEE_PROBLEMS" \
+        || COOEE_MODULE=$m cooee_incomplete "$m: ${_PROVIDES_CMD[$m]} is missing"
     fi
     summary+=("$m $state")
     gha_endgroup

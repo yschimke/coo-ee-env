@@ -34,6 +34,28 @@ test("a failed prerequisite blocks only its dependants and leaves no success sta
   assert.ok(!fs.existsSync(path.join(result.home, ".config/coo-ee/provisioned")));
 });
 
+test("a module that ends without its command is reported incomplete, not installed", t => {
+  // Commands no machine has, so nothing here is adopted from the box.
+  const result = run(t, "android-simulator", `
+    check_preconditions() { :; }
+    _PROVIDES_CMD[android-simulator]=cooee-test-missing
+    _PROVIDES_CMD[android-cli]=cooee-test-tool
+    module_java() { :; }
+    module_android() { :; }
+    module_android-simulator() { warn "installer failed"; }
+    module_android-cli() {
+      mkdir -p "$HOME/bin"; printf '#!/bin/sh\\n' > "$HOME/bin/cooee-test-tool"; chmod +x "$HOME/bin/cooee-test-tool"
+      add_env PATH "$HOME/bin:$PATH"
+    }
+    main
+  `);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /android-simulator incomplete: cooee-test-missing is missing/);
+  assert.doesNotMatch(result.stderr, /android-simulator installed/);
+  assert.ok(listed(result.stderr, "Optional extras missing").includes("android-simulator: cooee-test-missing is missing"), result.stderr);
+  assert.match(result.stderr, /android-cli installed/);
+});
+
 test("a plugin-only request needs no tool resolver and can reuse its profile", t => {
   const result = run(t, "agent-plugins", `
     check_preconditions() { :; }

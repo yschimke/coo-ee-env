@@ -333,6 +333,8 @@ cooee_previous_segment() {
   while IFS= read -r line || [[ -n "$line" ]]; do   # a last line may lack its newline
     [[ "$line" == *"$pfx"* ]] || continue
     seg=${line#*"$pfx"}; seg=${seg%%[ \\\"?|]*}
+    # Decode what cooee_hook_url encoded; an older hook's raw brackets pass through.
+    seg=${seg//%5B/[}; seg=${seg//%5D/]}; seg=${seg//%2F//}
     [[ -n "$seg" ]] && { printf '%s' "$seg"; return 0; }
   done < "$settings"
   return 0
@@ -374,6 +376,15 @@ cooee_merge_segments() {  # cooee_merge_segments <older> <newer>
 cooee_hook_segment() {
   if [[ -n "${COOEE_HOOK_SEGMENT:-}" ]]; then printf '%s' "$COOEE_HOOK_SEGMENT"
   else cooee_request_segment; fi
+}
+
+# The URL the hook fetches a segment from. Brackets are percent-encoded because
+# curl reads a raw [17,21] as a glob range and fails, and slashes (skills[a/b])
+# because the service routes on a single path segment.
+cooee_hook_url() {  # <segment>
+  local seg=$1
+  seg=${seg//\[/%5B}; seg=${seg//\]/%5D}; seg=${seg//\//%2F}
+  printf '%s/%s' "$COOEE_BASE_URL" "$seg"
 }
 
 # Append a guarded activation block to the usual shell rc files. Idempotent via
@@ -659,7 +670,7 @@ cooee_install_session_hook_one() {
   # rather than failing session startup. The trailing `|| echo` guarantees a 0
   # exit even under `set -o pipefail`, where `curl -f` failing would otherwise
   # propagate through the pipe and abort the session.
-  cmd="curl -fsSL ${COOEE_BASE_URL}/${seg} | bash || echo 'coo.ee/env: setup skipped (offline or host not allowlisted)' >&2"
+  cmd="curl -fsSL $(cooee_hook_url "$seg") | bash || echo 'coo.ee/env: setup skipped (offline or host not allowlisted)' >&2"
 
   # Nothing to do if the hook is already wired and every permission rule we'd
   # add is already listed. Checking the raw rule strings keeps this cheap and
