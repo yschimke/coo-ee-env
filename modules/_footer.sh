@@ -237,7 +237,7 @@ main() {
   # The stamp names every module the box now carries — this run's plus, on an
   # additive run, the earlier request's — in the renderer's canonical order, so
   # the merged hook's next run matches it and takes the fast path.
-  if (( ${#failed[@]} )) || cooee_has_error ""; then
+  if (( ${#failed[@]} )) || cooee_has_error "" || cooee_strict_failure; then
     if [[ -f "$COOEE_STAMP" ]]; then : > "$COOEE_STAMP"; fi
     cooee_restore_java_tool_options
     # New shells still get whatever did install. The SessionStart hook and the

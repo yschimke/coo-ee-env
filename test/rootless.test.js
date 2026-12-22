@@ -104,7 +104,9 @@ test("a missing optional extra is listed but only fails a strict run", t => {
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(listed(r.stderr, "Optional extras missing (1)"), ["go: no cache"]);
   assert.ok(fs.existsSync(path.join(r.home, ".config/coo-ee/provisioned")));
-  assert.equal(run(t, "go", `${script} COOEE_STRICT=1; main`).status, 1);
+  const strict = run(t, "go", `${script} COOEE_STRICT=1; main`);
+  assert.equal(strict.status, 1);
+  assert.ok(!fs.existsSync(path.join(strict.home, ".config/coo-ee/provisioned")), "a strict failure is retried next time");
 });
 
 test("a dependant still runs when the failed module left what it needs", t => {

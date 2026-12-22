@@ -63,6 +63,12 @@ cooee_has_error() {  # cooee_has_error <module>
   awk -F'\t' -v m="$1" '$1 == "error" && $2 == m { f = 1 } END { exit !f }' "$COOEE_PROBLEMS" 2>/dev/null
 }
 
+# True when COOEE_STRICT=1 and an optional extra is missing. Such a run is not
+# recorded as successful, so the next one tries again instead of skipping.
+cooee_strict_failure() {
+  [[ "${COOEE_STRICT:-0}" == 1 ]] && grep -q '^incomplete' "$COOEE_PROBLEMS" 2>/dev/null
+}
+
 # List everything recorded in this run. Fails when the run should: on any error,
 # or with COOEE_STRICT=1 on a missing optional extra too.
 cooee_report_problems() {
