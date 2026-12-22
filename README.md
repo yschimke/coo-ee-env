@@ -796,7 +796,11 @@ manual `source`, no per-project boilerplate:
 - **Shell rc.** A guarded block is appended to `~/.bashrc`, `~/.profile` (and
   `~/.zshrc` when zsh is in play) that sources the persisted env, so every
   future shell has the toolchain on `PATH`. The block is fenced by
-  `# >>> coo.ee/env >>>` markers and added at most once.
+  `# >>> coo.ee/env >>>` markers and added at most once. A second block goes at
+  the top of `~/.bashrc` for non-interactive shells, which is what an agent's
+  commands run in: distro `.bashrc` files return early for those. Claude Code
+  also resets `PATH` for each command, so `android` links `adb`, `sdkmanager`,
+  `avdmanager` and `emulator` into `~/.local/bin`.
 - **Claude Code SessionStart hook + permissions.** The script installs (or
   merges) a `SessionStart` hook into the **global** Claude config —
   `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`) — that

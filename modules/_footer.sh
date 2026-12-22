@@ -88,6 +88,11 @@ main() {
     if declare -F cooee_gradle_props_fastpath >/dev/null; then
       cooee_gradle_props_fastpath
     fi
+    # (android: the SDK's commands in ~/.local/bin, for a box provisioned before
+    # the module linked them; the persisted env just loaded names the SDK.)
+    if [[ -n "${ANDROID_HOME:-}" ]] && declare -F cooee_android_link_tools >/dev/null; then
+      cooee_android_link_tools "$ANDROID_HOME"
+    fi
     # (postgres: no server process survives a fresh container, and the stamp
     # only proves pg_ctl is installed — start the dev cluster every session.)
     if declare -F cooee_postgres_start >/dev/null; then

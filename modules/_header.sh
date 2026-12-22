@@ -404,6 +404,41 @@ ${end}"
     printf '\n%s\n' "$block" >> "$rc" && { ok "activation: ${rc/#$HOME/\~} now sources the persisted env."; updated=1; }
   done
   (( updated )) || warn "activation: could not update any shell rc file."
+  cooee_install_noninteractive_rc
+}
+
+# The block above sits at the end of ~/.bashrc, past the "not interactive, so
+# return" guard Debian and Ubuntu put at the top, so only an interactive shell
+# reaches it. An agent's commands aren't interactive: bash reads ~/.bashrc for
+# them (stdin is a socket) but stops at the guard, and a Claude Code project
+# session runs no SessionStart hook that could forward the env instead. So a
+# second block goes above the guard, for non-interactive shells alone.
+# JAVA_TOOL_OPTIONS keeps the session's own value: the persisted one names the
+# sandbox proxy port of the session that ran the setup.
+cooee_install_noninteractive_rc() {
+  local rc="$HOME/.bashrc" begin='# >>> coo.ee/env non-interactive >>>' tmp
+  [[ -f "$rc" ]] || return 0
+  grep -qF "$begin" "$rc" 2>/dev/null && return 0
+  tmp=$(mktemp "${TMPDIR:-/tmp}/cooee-bashrc.XXXXXX") || return 0
+  if { cat <<RC
+${begin}
+case \$- in *i*) ;; *)
+  if [ -f "${COOEE_PROFILE}" ]; then
+    _cooee_jto=\${JAVA_TOOL_OPTIONS-}
+    . "${COOEE_PROFILE}"
+    [ -z "\$_cooee_jto" ] || export JAVA_TOOL_OPTIONS="\$_cooee_jto"
+    unset _cooee_jto
+  fi ;;
+esac
+# <<< coo.ee/env non-interactive <<<
+
+RC
+       cat "$rc"; } > "$tmp" && cat "$tmp" > "$rc"; then
+    ok "activation: ~/.bashrc now also loads the persisted env for non-interactive shells (agent commands)."
+  else
+    warn "activation: could not update ~/.bashrc for non-interactive shells."
+  fi
+  rm -f "$tmp"
 }
 
 # The global Claude config dir — $HOME/.claude — is the *environment's* settings
