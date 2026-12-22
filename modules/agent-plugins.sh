@@ -116,7 +116,7 @@ PY
       for (const i of ids.split("\n").filter(Boolean)) d.enabledPlugins[i] = true;
       fs.writeFileSync(p, JSON.stringify(d, null, 2) + "\n");' "$settings" "$name" "$repo" "$ids" && return 0
   fi
-  warn "agent-plugins: could not update ${settings/#$HOME/\~} (no python3/jq/node); install with /plugin in Claude Code."
+  cooee_incomplete "agent-plugins: could not update ${settings/#$HOME/\~} (no python3/jq/node); install with /plugin in Claude Code."
   return 1
 }
 
@@ -360,7 +360,7 @@ PY
       fs.writeFileSync(dstPath, JSON.stringify(dst, null, 2) + "\n");' \
       "$mode" "$src_json" "$dst_json" "$scripts_dir" && return 0
   fi
-  warn "agent-plugins: could not merge hooks into ${dst_json/#$HOME/\~} (no python3/node)."
+  cooee_incomplete "agent-plugins: could not merge hooks into ${dst_json/#$HOME/\~} (no python3/node)."
   return 1
 }
 
@@ -385,7 +385,7 @@ cooee_codex_cloud_install_plugin() {  # <source_dir> <plugin>
   local src_root="$1" p="$2"
   local plugin_dir="$src_root/plugins/$p"
   if [[ ! -d "$plugin_dir" ]]; then
-    warn "agent-plugins: plugin '$p' not found in $COOEE_AGENT_PLUGINS_MARKETPLACE (Codex)."
+    cooee_incomplete "agent-plugins: plugin '$p' not found in $COOEE_AGENT_PLUGINS_MARKETPLACE (Codex)."
     return 1
   fi
   local installed_any=0 hooks_ok=1 target_scripts codex_home hooks_src
@@ -436,7 +436,7 @@ cooee_codex_plugins_install() {  # <plugin> ...
   local name="$COOEE_AGENT_PLUGINS_MARKETPLACE_NAME" p
   if ! codex plugin marketplace add "$COOEE_AGENT_PLUGINS_MARKETPLACE" </dev/null >/dev/null 2>&1 \
      && ! codex plugin list </dev/null 2>/dev/null | grep -q "@$name"; then
-    warn "agent-plugins: 'codex plugin marketplace add $COOEE_AGENT_PLUGINS_MARKETPLACE' failed; enable the plugins from /plugins in Codex."
+    cooee_incomplete "agent-plugins: 'codex plugin marketplace add $COOEE_AGENT_PLUGINS_MARKETPLACE' failed; enable the plugins from /plugins in Codex."
     return 1
   fi
   for p in "$@"; do
@@ -444,7 +444,7 @@ cooee_codex_plugins_install() {  # <plugin> ...
     if codex plugin add "$p@$name" </dev/null >/dev/null && cooee_codex_plugin_installed "$p"; then
       ok "agent-plugins: installed $p@$name (Codex)."
     else
-      warn "agent-plugins: 'codex plugin add $p@$name' failed; enable it from /plugins in Codex."
+      cooee_incomplete "agent-plugins: 'codex plugin add $p@$name' failed; enable it from /plugins in Codex."
       failed=1
     fi
   done
@@ -531,7 +531,7 @@ cooee_antigravity_cloud_install_plugin() {  # <source_dir> <plugin>
   local src_root="$1" p="$2"
   local plugin_dir="$src_root/plugins/$p"
   if [[ ! -d "$plugin_dir" ]]; then
-    warn "agent-plugins: plugin '$p' not found in $COOEE_AGENT_PLUGINS_MARKETPLACE (Antigravity)."
+    cooee_incomplete "agent-plugins: plugin '$p' not found in $COOEE_AGENT_PLUGINS_MARKETPLACE (Antigravity)."
     return 1
   fi
   local installed_any=0 target_scripts
@@ -575,7 +575,7 @@ cooee_antigravity_plugins_install() {  # <plugin> ...
          && agy plugin enable "$p" </dev/null >/dev/null 2>&1; then
         ok "agent-plugins: installed $p (Antigravity)."
       else
-        warn "agent-plugins: 'agy plugin install $p' failed."
+        cooee_incomplete "agent-plugins: 'agy plugin install $p' failed."
       fi
     done
     return 0
@@ -583,7 +583,7 @@ cooee_antigravity_plugins_install() {  # <plugin> ...
 
   local src_dir
   if ! src_dir="$(cooee_agent_plugins_fetch_marketplace)"; then
-    warn "agent-plugins: could not fetch $COOEE_AGENT_PLUGINS_MARKETPLACE for Antigravity cloud hooks/skills."
+    cooee_incomplete "agent-plugins: could not fetch $COOEE_AGENT_PLUGINS_MARKETPLACE for Antigravity cloud hooks/skills."
     return 0
   fi
   for p in "$@"; do

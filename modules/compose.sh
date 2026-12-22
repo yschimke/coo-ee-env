@@ -34,7 +34,7 @@ cooee_compose_desktop_gl() {
     [[ "$cache" == *"$lib "* ]] || missing+=("$lib")
   done
   if (( ${#missing[@]} )); then
-    warn "compose: install missing desktop libraries: ${missing[*]} or set COOEE_NO_DESKTOP_GL=1 for CLI-only use"
+    printf '%s\n' "compose: install missing desktop libraries: ${missing[*]} or set COOEE_NO_DESKTOP_GL=1 for CLI-only use"
     return 1
   fi
   ok "compose: system desktop libraries available"
@@ -97,7 +97,7 @@ cooee_compose_cli() {  # <skill repo clone>
   add_env COMPOSE_PREVIEW_HOME "$home"
   case ":${PATH}:" in *":$bin:"*) : ;; *) add_env PATH "$bin:$PATH" ;; esac
   if [[ ! -f "$installer" ]]; then
-    warn "compose: no scripts/install.sh in the skill repo; the skill will bootstrap its CLI on first use."
+    cooee_incomplete "compose: no scripts/install.sh in the skill repo; the skill will bootstrap its CLI on first use."
     return 0
   fi
   log "compose: installing the compose-preview CLI into ${home/#$HOME/\~}..."
@@ -111,7 +111,7 @@ cooee_compose_cli() {  # <skill repo clone>
     cooee_compose_render_link "$bin"
     cooee_compose_mcp_server
   else
-    warn "compose: the compose-preview installer failed; the skill will bootstrap its CLI on first use."
+    cooee_incomplete "compose: the compose-preview installer failed; the skill will bootstrap its CLI on first use."
   fi
   return 0
 }
@@ -157,13 +157,13 @@ cooee_compose_mcp_server() {
     ok "compose: MCP server cached under ${cache/#$HOME/\~}."
     return 0
   fi
-  warn "compose: could not fetch the compose-preview MCP server (exit $rc); 'compose-preview mcp serve' and the compose-render plugin will fail to start:"
+  cooee_incomplete "compose: could not fetch the compose-preview MCP server (exit $rc); 'compose-preview mcp serve' and the compose-render plugin will fail to start."
   # `|| true`: only JVM banners left means grep matches nothing, and under
   # pipefail that would abort the whole run over a best-effort step.
   printf '%s\n' "$out" | { grep -v '^Picked up ' || true; } | tail -n 3 \
     | while IFS= read -r line; do warn "  $line"; done
   if grep -q 'HTTP 403' <<< "$out"; then
-    warn "compose: GitHub refused yschimke/compose-preview-mcp. In Claude Code on the web, add that repository to this environment (or the session) so its releases can be downloaded."
+    cooee_incomplete "compose: GitHub refused yschimke/compose-preview-mcp. In Claude Code on the web, add that repository to this environment (or the session) so its releases can be downloaded."
   fi
   return 0
 }
@@ -184,12 +184,12 @@ cooee_present_compose() {
 }
 
 module_compose() {
-  local gl_ok=1
-  cooee_compose_desktop_gl || gl_ok=0
+  local gl_problem
+  gl_problem=$(cooee_compose_desktop_gl) || cooee_error "$gl_problem"
 
   if ! command -v git >/dev/null 2>&1; then
     log "git not found; installing locally..."
-    cooee_install_tool git git
+    cooee_install_tool git git || true   # checked next
   fi
   command -v git >/dev/null 2>&1 || die "git not on PATH; cannot install the compose-preview skill."
 
@@ -214,7 +214,7 @@ module_compose() {
   for skill in $COOEE_COMPOSE_SKILLS; do
     skilldir=$(cooee_find_skills "$dest" "$skill")
     if [[ -z "$skilldir" ]]; then
-      warn "compose: skill '$skill' not found in $repo — not linked."
+      cooee_error "compose: skill '$skill' not found in $repo — not linked."
       continue
     fi
     cooee_link_skill "$skilldir"
@@ -223,7 +223,6 @@ module_compose() {
   done
 
   cooee_compose_cli "$dest"
-  (( gl_ok )) || return 1
 
   if (( ${#linked[@]} )); then
     ok "compose ready: ${linked[*]} linked; JDK + Android SDK come from the java/android modules."

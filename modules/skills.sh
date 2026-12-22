@@ -21,7 +21,7 @@ module_skills() {
 
   if ! command -v git >/dev/null 2>&1; then
     log "git not found; installing locally..."
-    cooee_install_tool git git
+    cooee_install_tool git git || true   # checked next
   fi
   command -v git >/dev/null 2>&1 || die "git not on PATH; cannot install skills."
 
@@ -39,7 +39,7 @@ module_skills() {
     [[ "$src" == *@* ]] && ref=${src##*@}
     case "$spec" in
       */*) : ;;
-      *) warn "skipping '$src' — expected owner/repo[/skill]"; continue ;;
+      *) cooee_error "skipping '$src' — expected owner/repo[/skill]"; continue ;;
     esac
     # The first two path segments are the GitHub repo; anything after picks a skill.
     owner=${spec%%/*}; rest=${spec#*/}
@@ -58,10 +58,10 @@ module_skills() {
       if [[ -n "$ref" ]]; then
         git clone --quiet --depth 1 --branch "$ref" "https://github.com/$repo" "$dest" \
           || git clone --quiet --depth 1 "https://github.com/$repo" "$dest" \
-          || { warn "clone failed for $repo"; continue; }
+          || { cooee_error "clone failed for $repo"; continue; }
       else
         git clone --quiet --depth 1 "https://github.com/$repo" "$dest" \
-          || { warn "clone failed for $repo"; continue; }
+          || { cooee_error "clone failed for $repo"; continue; }
       fi
     fi
 
@@ -76,8 +76,8 @@ module_skills() {
     done < <(cooee_find_skills "$dest" "${skill##*/}")
 
     if (( n == 0 )); then
-      [[ -n "$skill" ]] && warn "skill '${skill##*/}' not found in $repo" \
-                        || warn "no SKILL.md found in $repo"
+      [[ -n "$skill" ]] && cooee_error "skill '${skill##*/}' not found in $repo" \
+                        || cooee_error "no SKILL.md found in $repo"
     fi
   done
 

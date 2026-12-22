@@ -36,10 +36,26 @@ Allow GitHub release downloads and the upstream hosts for each requested
 runtime. Some tools require compilers or development headers. Only request
 tools you trust. The plugin-only installer does not bootstrap mise.
 
-The script runs prerequisites first. A failed module blocks dependants, while
-independent modules continue. Any failures produce a nonzero exit status and
-prevent recording a successful installation. Source `~/.config/coo-ee/env.sh`
-to use the resulting paths in a new shell.
+The script gets as far as it can, then reports everything that went wrong in
+one list at the end. Prerequisites run first, and a failed one blocks only the
+modules that cannot install without it: `android` needs `java`,
+`android-emulator` needs `android`, and `playwright` needs `node`. Even then a
+dependant still runs when what it needs is there, for example when one JDK of
+two failed. Inside a module, one JDK, SDK package, tool or repository that fails
+does not stop the others.
+
+The list at the end has two parts:
+
+- **Errors**: something the request named did not arrive. The exit status is
+  nonzero and the run is not recorded as successful. New shells still load
+  whatever did install.
+- **Optional extras missing**: for example `build-brief`, the
+  `android-simulator` CLI, or a dependency cache that could not be warmed. The
+  exit status stays zero, because a nonzero one can stop a cloud session from
+  starting. Set `COOEE_STRICT=1` to fail on these too.
+
+The list is kept in `~/.config/coo-ee/problems` until the next run. Source
+`~/.config/coo-ee/env.sh` to use the resulting paths in a new shell.
 
 The previous package backends and their URL flags have been removed. Replace
 package attribute names with mise registry names. Existing external package
@@ -202,7 +218,8 @@ curl -fsSL -g 'https://env.coo.ee/tools[ripgrep,jq],node,skills' | bash
 ```
 
 Nested attributes work too (`tools[nodePackages.prettier]`); an unknown name
-just warns and is skipped, so one typo doesn't fail the whole environment.
+is skipped and reported at the end, so one typo doesn't stop the other tools
+from installing.
 
 ### Android SDK
 
@@ -345,6 +362,7 @@ can reuse its persisted environment and skip downloads on subsequent sessions.
 | Variable | Effect |
 | --- | --- |
 | `COOEE_FORCE=1` | Ignore the short-circuit and adoption; force a fresh installation or repair. |
+| `COOEE_STRICT=1` | Exit nonzero when an [optional extra](#how-provisioning-works) is missing, not only on errors. |
 | `COOEE_IGNORE_HOST_CHECK=1` | Continue even if a required install host is blocked. |
 | `COOEE_NO_ACTIVATE=1` | Skip [auto-activation](#auto-activation) — don't touch shell rc files or `~/.claude/settings.json`. |
 | `COOEE_NO_CHECKOUT_PERMS=1` | Don't merge the side-by-side project checkouts' `permissions.allow` into the global Claude config (see [activation](#auto-activation)). |

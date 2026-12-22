@@ -34,8 +34,59 @@ log()  { printf '%s[coo.ee]%s %s\n'   "$_c_blu" "$_c_rst" "$*" >&2; }
 ok()   { printf '%s[coo.ee] OK%s %s\n' "$_c_grn" "$_c_rst" "$*" >&2; }
 warn() { printf '%s[coo.ee] !!%s %s\n' "$_c_yel" "$_c_rst" "$*" >&2
          [[ $COOEE_GHA == 1 ]] && printf '::warning::%s\n' "$*" >&2 || true; }
-die()  { printf '%s[coo.ee] XX%s %s\n' "$_c_red" "$_c_rst" "$*" >&2
-         [[ $COOEE_GHA == 1 ]] && printf '::error::%s\n' "$*" >&2 || true; exit 1; }
+# ---- errors: carry on, then report every one at the end -------------------
+# A run gets as far as it can, so a problem is recorded as well as printed, and
+# main lists them all once every module has had its turn. Three severities:
+#   cooee_error       something the request named didn't arrive. The module
+#                     carries on with its remaining work, and the run fails.
+#   die               the same, but nothing left in this module can work.
+#   cooee_incomplete  an optional extra is missing (a cache not warmed, a helper
+#                     CLI). Listed, but the run only fails with COOEE_STRICT=1.
+# Modules run in subshells, so the list is a file. main sets COOEE_PROBLEMS;
+# without it (a function called on its own) the messages are only printed.
+COOEE_PROBLEMS=""
+COOEE_MODULE=""   # the module now running, set by main
+cooee_record() {  # cooee_record <error|incomplete> <message>
+  [[ -n "$COOEE_PROBLEMS" ]] || return 0
+  local msg=${2//$'\n'/ }
+  [[ -z "$COOEE_MODULE" || "$msg" == "$COOEE_MODULE: "* ]] || msg="$COOEE_MODULE: $msg"
+  printf '%s\t%s\t%s\n' "$1" "$COOEE_MODULE" "$msg" >> "$COOEE_PROBLEMS" || true
+}
+cooee_error() { printf '%s[coo.ee] XX%s %s\n' "$_c_red" "$_c_rst" "$*" >&2
+         [[ $COOEE_GHA == 1 ]] && printf '::error::%s\n' "$*" >&2 || true
+         cooee_record error "$*"; }
+cooee_incomplete() { warn "$*"; cooee_record incomplete "$*"; }
+die()  { cooee_error "$*"; exit 1; }
+
+# True when <module> has recorded an error in this run.
+cooee_has_error() {  # cooee_has_error <module>
+  awk -F'\t' -v m="$1" '$1 == "error" && $2 == m { f = 1 } END { exit !f }' "$COOEE_PROBLEMS" 2>/dev/null
+}
+
+# True when COOEE_STRICT=1 and an optional extra is missing. Such a run is not
+# recorded as successful, so the next one tries again instead of skipping.
+cooee_strict_failure() {
+  [[ "${COOEE_STRICT:-0}" == 1 ]] && grep -q '^incomplete' "$COOEE_PROBLEMS" 2>/dev/null
+}
+
+# List everything recorded in this run. Fails when the run should: on any error,
+# or with COOEE_STRICT=1 on a missing optional extra too.
+cooee_report_problems() {
+  local errors extras
+  errors=$(awk -F'\t' '$1 == "error" && !seen[$3]++ { print "  - " $3 }' "$COOEE_PROBLEMS" 2>/dev/null) || errors=""
+  extras=$(awk -F'\t' '$1 == "incomplete" && !seen[$3]++ { print "  - " $3 }' "$COOEE_PROBLEMS" 2>/dev/null) || extras=""
+  if [[ -n "$extras" ]]; then
+    printf '%s[coo.ee] !!%s Optional extras missing (%s):\n%s\n' \
+      "$_c_yel" "$_c_rst" "$(grep -c '' <<< "$extras")" "$extras" >&2
+  fi
+  if [[ -n "$errors" ]]; then
+    printf '%s[coo.ee] XX%s Errors (%s):\n%s\n' \
+      "$_c_red" "$_c_rst" "$(grep -c '' <<< "$errors")" "$errors" >&2
+  fi
+  if [[ -z "$errors$extras" ]]; then rm -f "$COOEE_PROBLEMS"
+  else log "This list is kept in ${COOEE_PROBLEMS/#$HOME/\~}."; fi
+  [[ -z "$errors" ]] && { [[ -z "$extras" ]] || [[ "${COOEE_STRICT:-0}" != 1 ]]; }
+}
 
 # ---- persisted environment ------------------------------------------------
 # Everything we export is also written to a profile file so a *new* shell can

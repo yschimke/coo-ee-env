@@ -49,7 +49,21 @@ cooee_builtin_pass() {
   done
 }
 
+# Whether <module>, which another one needs, can be used. A module that failed
+# only blocks its dependants when what they need from it is really absent: with
+# JDK 25 missing but 17 installed, `java` failed and the Android SDK still can.
+cooee_dependency_usable() {  # cooee_dependency_usable <module>
+  [[ -z "${failed[$1]:-}" ]] || module_present "$1"
+}
+
+# Run a step that follows the modules. One that fails is reported, not fatal.
+cooee_finalize() {  # cooee_finalize <function> [arg ...]
+  "$@" || cooee_error "$1 failed"
+}
+
 main() {
+  COOEE_PROBLEMS="${COOEE_PROFILE%/*}/problems"
+  : > "$COOEE_PROBLEMS"
   cooee_detect_provider
   log "coo.ee/env ${COOEE_VERSION} — modules: ${MODULES[*]:-} — provider: ${COOEE_PROVIDER}"
   cooee_heal_harness_env
@@ -103,6 +117,7 @@ main() {
     cooee_install_activation   # idempotent: ensure auto-activation is wired up
     log "Re-exported env from ${COOEE_PROFILE} (source it in a fresh shell)."
     log "Force a re-provision with COOEE_FORCE=1."
+    cooee_report_problems || exit 1
     return 0
   fi
 
@@ -147,8 +162,10 @@ main() {
     ok "Nothing to install — every requested tool is already provided; skipping host preflight."
   fi
 
-  # The URL is canonicalized alphabetically. Execute dependencies first.
+  # The URL is canonicalized alphabetically. Execute dependencies first, and run
+  # everything whose dependencies are usable whatever else has failed.
   local -a order=() args=() summary=()
+  local rc last_cmd="$COOEE_PROBLEMS.cmd"
   local -A failed=()
   local dep deps state first
   for first in java node android; do
@@ -159,16 +176,18 @@ main() {
     order+=("$m")
   done
   for m in "${order[@]}"; do
+    # Only what a module cannot install without. compose and android-simulator
+    # use the JDK and the SDK later, when they run, but install without them.
     deps=""
     case "$m" in
       android) deps=java ;;
       android-emulator) deps=android ;;
-      compose|android-simulator) deps="java android" ;;
       playwright) deps=node ;;
     esac
     for dep in $deps; do
-      if [[ -n "${failed[$dep]:-}" ]]; then
+      if ! cooee_dependency_usable "$dep"; then
         failed[$m]=blocked
+        COOEE_MODULE=$m cooee_record error "not attempted, because it needs $dep"
         summary+=("$m blocked by $dep")
         continue 2
       fi
@@ -179,21 +198,33 @@ main() {
     IFS=, read -r -a args <<< "${_MODULE_PARAMS[$m]:-}"
     # A conditional function call disables errexit throughout its body.
     # Wait for a strict subshell instead, then replay its persisted exports.
-    ( set -e; "module_$m" "${args[@]}" ) <&0 &
-    if wait "$!"; then
-      . "$COOEE_PROFILE"
-      # A best-effort module warns and returns 0 when its download fails. Don't
-      # call that installed when the command it provides still isn't there.
-      if [[ $state == installed && -n "${_PROVIDES_CMD[$m]:-}" ]] && ! module_present "$m"; then
-        state="incomplete: ${_PROVIDES_CMD[$m]} is missing (see the warnings above)"
-      fi
-    else
+    # The ERR trap keeps the last command that failed, to name the culprit when
+    # a module stops without an error of its own.
+    rm -f "$last_cmd"
+    ( set -eE; COOEE_MODULE=$m
+      trap 'printf "%s\n" "$BASH_COMMAND" 2>/dev/null > "$last_cmd" || true' ERR
+      "module_$m" "${args[@]}" ) <&0 &
+    rc=0; wait "$!" || rc=$?
+    # A module that failed part-way may still have installed something usable.
+    . "$COOEE_PROFILE"
+    if (( rc )) && ! cooee_has_error "$m"; then
+      COOEE_MODULE=$m cooee_error "$m: stopped with exit status $rc$([[ -s "$last_cmd" ]] && printf ' at: %s' "$(head -1 "$last_cmd")")"
+    fi
+    if (( rc )) || cooee_has_error "$m"; then
       failed[$m]=failed
       state=failed
+    elif [[ $state == installed && -n "${_PROVIDES_CMD[$m]:-}" ]] && ! module_present "$m"; then
+      # A best-effort module returns 0 when its download fails. Don't call that
+      # installed when the command it provides still isn't there, and list it
+      # below if the module itself didn't.
+      state="incomplete: ${_PROVIDES_CMD[$m]} is missing"
+      grep -qF $'\t'"$m"$'\t' "$COOEE_PROBLEMS" \
+        || COOEE_MODULE=$m cooee_incomplete "$m: ${_PROVIDES_CMD[$m]} is missing"
     fi
     summary+=("$m $state")
     gha_endgroup
   done
+  rm -f "$last_cmd"
   log "Provisioning summary"
   printf '  %s\n' "${summary[@]}" >&2
 
@@ -201,22 +232,28 @@ main() {
   # modules and so can't live inside any one of them. Guarded by declare -F
   # because the rendered script only contains the modules that were requested.
   if [[ -z ${failed[compose]:-} ]] && declare -F cooee_compose_retire_wrapper >/dev/null; then
-    cooee_compose_retire_wrapper
+    cooee_finalize cooee_compose_retire_wrapper
   fi
   if declare -F cooee_android_simulator_java >/dev/null; then
-    cooee_android_simulator_java
+    cooee_finalize cooee_android_simulator_java
   fi
   # Not tied to any module: whichever one brought a browser (playwright, or the
   # provider's image), Chromium reads the proxy CA from ~/.pki/nssdb only.
-  cooee_trust_cas_in_nss
+  cooee_finalize cooee_trust_cas_in_nss
 
   # The stamp names every module the box now carries — this run's plus, on an
   # additive run, the earlier request's — in the renderer's canonical order, so
   # the merged hook's next run matches it and takes the fast path.
-  if (( ${#failed[@]} )); then
+  if (( ${#failed[@]} )) || cooee_has_error "" || cooee_strict_failure; then
     if [[ -f "$COOEE_STAMP" ]]; then : > "$COOEE_STAMP"; fi
     cooee_restore_java_tool_options
-    die "Incomplete provisioning. See the module summary above."
+    # New shells still get whatever did install. The SessionStart hook and the
+    # stamp wait for a run that succeeds.
+    if [[ "${COOEE_NO_ACTIVATE:-0}" != 1 && "$COOEE_GHA" != 1 ]]; then
+      cooee_install_shell_rc || true
+    fi
+    cooee_report_problems || true
+    exit 1
   fi
   if [[ "$additive" == 1 && -f "$COOEE_STAMP" ]]; then
     { tr ' ' '\n' < "$COOEE_STAMP"; echo; printf '%s\n' "${MODULES[@]}"; } \
@@ -243,5 +280,6 @@ main() {
   ok "Environment ready: ${MODULES[*]:-}"
   log "Persisted env -> ${COOEE_PROFILE}"
   [[ ${COOEE_NO_ACTIVATE:-0} == 1 ]] || log "Auto-activation installed; new shells/sessions pick it up (opt out: COOEE_NO_ACTIVATE=1)."
+  cooee_report_problems || exit 1
 }
 main "$@"

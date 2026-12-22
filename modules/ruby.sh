@@ -128,7 +128,7 @@ cooee_ruby_native_deps() {
   done
   ((${#missing[@]})) || return 0
   if ! command -v apt-get >/dev/null 2>&1; then
-    warn "ruby: native gems need system headers this box lacks: ${missing[*]} (Debian names). Install them, or 'bundle install' will fail to compile."
+    cooee_incomplete "ruby: native gems need system headers this box lacks: ${missing[*]} (Debian names). Install them, or 'bundle install' will fail to compile."
     return 0
   fi
   log "ruby: installing headers for native gems (${missing[*]})..."
@@ -136,7 +136,7 @@ cooee_ruby_native_deps() {
      || { cooee_sudo apt-get update -qq >&2 && cooee_sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}" >&2; }; then
     ok "ruby: native-gem headers installed (${missing[*]})."
   else
-    warn "ruby: couldn't install ${missing[*]} (no root/sudo, or the distro mirror is blocked); native gems may fail to compile."
+    cooee_incomplete "ruby: couldn't install ${missing[*]} (no root/sudo, or the distro mirror is blocked); native gems may fail to compile."
   fi
 }
 
@@ -152,7 +152,7 @@ cooee_prefetch_bundle() {
   cooee_ruby_native_deps "$dir"
 
   command -v bundle >/dev/null 2>&1 || gem install --no-document bundler >&2 || true
-  command -v bundle >/dev/null 2>&1 || { warn "ruby: bundler not available; skipping bundle install."; return 0; }
+  command -v bundle >/dev/null 2>&1 || { cooee_incomplete "ruby: bundler not available; skipping bundle install."; return 0; }
 
   log "ruby: installing gems (bundle install)..."
   local out
@@ -162,7 +162,7 @@ cooee_prefetch_bundle() {
     return 0
   fi
   printf '%s\n' "$out" | tail -n 25 >&2
-  warn "ruby: bundle install failed (continuing). Allowlist rubygems.org, or set COOEE_NO_DEPS=1 to skip."
+  cooee_incomplete "ruby: bundle install failed (continuing). Allowlist rubygems.org, or set COOEE_NO_DEPS=1 to skip."
 }
 
 module_ruby() {
@@ -192,7 +192,7 @@ module_ruby() {
     return 0
   fi
 
-  cooee_install_tool "ruby@${want:-3}" ruby
+  cooee_install_tool "ruby@${want:-3}" ruby || die "ruby: couldn't install ruby@${want:-3} (see above; it needs github.com and the runtime's own download host)."
   hash -r
   command -v ruby >/dev/null 2>&1 || die "ruby not on PATH after install."
   ok "ruby ready: $(ruby --version 2>&1)"

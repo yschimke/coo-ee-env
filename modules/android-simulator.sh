@@ -45,7 +45,7 @@ cooee_android_simulator_java() {
     home=""
   done
   if [[ -z "$home" ]]; then
-    warn "android-simulator: no Java 21+ found; the simulator will not launch until one is installed (java[21])."
+    cooee_incomplete "android-simulator: no Java 21+ found; the simulator will not launch until one is installed (java[21])."
     return 0
   fi
   add_env COMPOSE_PREVIEW_SIMULATOR_JAVA "$home"
@@ -68,14 +68,14 @@ module_android-simulator() {
   local dir; dir="$(mktemp -d)"
   if ! cooee_fetch "https://raw.githubusercontent.com/${COOEE_ANDROID_SIMULATOR_REPO}/main/scripts/install.sh" "$dir/install.sh"; then
     rm -rf "$dir"
-    warn "android-simulator: could not fetch the installer (is raw.githubusercontent.com reachable?); the plugin's setup skill can install it later."
+    cooee_incomplete "android-simulator: could not fetch the installer (is raw.githubusercontent.com reachable?); the plugin's setup skill can install it later."
     return 0
   fi
   log "android-simulator: installing ${version:-the newest release} into ${bin/#$HOME/\~}..."
   if ANDROID_SIMULATOR_BIN_DIR="$bin" bash "$dir/install.sh" ${version:+"$version"} </dev/null >&2; then
     ok "android-simulator ready: $bin/android-simulator (MCP: android-simulator mcp serve)."
   else
-    warn "android-simulator: the installer failed; the plugin's setup skill can install it later."
+    cooee_incomplete "android-simulator: the installer failed; the plugin's setup skill can install it later."
   fi
   rm -rf "$dir"
   return 0
