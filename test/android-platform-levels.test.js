@@ -41,7 +41,8 @@ function androidExpr(seg, env = {}) {
   fs.writeFileSync(
     path.join(tools, "sdkmanager"),
     `#!/bin/bash
-printf '%s\\n' "$@" > "${capture}"
+# Keep the first request; the ones after it retry its packages one by one.
+[[ -s "${capture}" ]] || printf '%s\\n' "$@" > "${capture}"
 exit 1
 `,
   );

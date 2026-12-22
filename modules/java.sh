@@ -175,10 +175,16 @@ module_java() {
     log "java: no JDK requested; defaulting to 17 + 21 (plus any project-pinned toolchain)."
   fi
 
-  local requested
+  # `broken` fails the module at the end, once every other JDK and the Gradle
+  # setup has been done.
+  local requested broken=0
+  local -a majors=()
   for requested in "${versions[@]}"; do
-    [[ $requested =~ ^[0-9]+$ ]] || die "Invalid JDK major $requested"
+    if [[ $requested =~ ^[0-9]+$ ]]; then majors+=("$requested")
+    else cooee_error "java: invalid JDK major $requested"; broken=1; fi
   done
+  (( ${#majors[@]} )) || die "java: no valid JDK major was requested."
+  versions=("${majors[@]}")
 
   # Canonicalize: ascending + unique, so the lowest major stays first (it owns
   # java/javac + JAVA_HOME) and a project pinning 17/21 doesn't duplicate.
@@ -198,9 +204,11 @@ module_java() {
     log "Installing missing Temurin JDK(s) (${to_install[*]}) locally..."
     for v in "${to_install[@]}"; do
       cooee_install_jdk "$v" && continue
-      (( defaulted )) && [[ "$v" != "$pinned" ]] \
-        || die "java: couldn't install JDK $v. Allow mise-java.jdx.dev, or api.adoptium.net with github.com and release-assets.githubusercontent.com."
-      warn "java: couldn't install JDK $v, one of the defaults; continuing without it. Name the JDKs you need (e.g. java[21]) to choose, or allow mise-java.jdx.dev and re-run with COOEE_FORCE=1."
+      if (( ! defaulted )) || [[ "$v" == "$pinned" ]]; then
+        cooee_error "java: couldn't install JDK $v. Allow mise-java.jdx.dev, or api.adoptium.net with github.com and release-assets.githubusercontent.com."
+        broken=1; continue
+      fi
+      cooee_incomplete "java: couldn't install JDK $v, one of the defaults; continuing without it. Name the JDKs you need (e.g. java[21]) to choose, or allow mise-java.jdx.dev and re-run with COOEE_FORCE=1."
     done
     # Carry on with the majors the box really has; none at all is still a failure.
     local -a available=()
@@ -255,6 +263,7 @@ module_java() {
   cooee_seed_gradle_wrapper
   cooee_build_brief_setup
   cooee_prefetch_gradle
+  return "$broken"
 }
 
 # Cloud fix, the Gradle-native companion to the JAVA_TOOL_OPTIONS flags: pin
@@ -1090,7 +1099,7 @@ GRADLE
     ok "java: Gradle build dependencies prefetched ($label)."
   else
     printf '%s\n' "$out" >&2
-    warn "java: Gradle dependency prefetch failed (continuing). Allowlist the Gradle/Maven hosts, or set COOEE_NO_DEPS=1 to skip."
+    cooee_incomplete "java: Gradle dependency prefetch failed (continuing). Allowlist the Gradle/Maven hosts, or set COOEE_NO_DEPS=1 to skip."
   fi
 }
 
@@ -1178,6 +1187,8 @@ cooee_build_brief_setup() {
 
   if cooee_build_brief_install; then
     cooee_build_brief_guide
+  else
+    cooee_incomplete "java: build-brief isn't installed (see the reason above); set COOEE_NO_BUILD_BRIEF=1 to skip it."
   fi
   return 0
 }

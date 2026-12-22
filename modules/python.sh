@@ -17,7 +17,7 @@ module_python() {
     return 0
   fi
   log "Installing CPython 3 locally..."
-  cooee_install_tool python@3 python3
+  cooee_install_tool python@3 python3 || die "python: couldn't install python@3 (see above; it needs github.com and the runtime's own download host)."
   command -v python3 >/dev/null 2>&1 || die "python3 not on PATH after install."
   ok "python ready: $(python3 --version 2>&1)"
 }

@@ -181,14 +181,14 @@ test("bare `dotfiles` warns instead of guessing a repo", () => {
   assert.ok(out.includes("dotfiles[owner/repo]"));
 });
 
-test("malformed coordinates are skipped, not fatal", () => {
+test("malformed coordinates are skipped, so the remaining repos are still applied", () => {
   const out = runSaid(`
     HOME="${scratch("home")}"
     module_dotfiles notaslug owner/repo/extra || echo "exit=$?"
   `);
   assert.ok(out.includes("skipping 'notaslug'"));
   assert.ok(out.includes("skipping 'owner/repo/extra'"));
-  assert.ok(!out.includes("exit="), "a bad coordinate must not fail the run");
+  assert.ok(!out.includes("exit="), "a bad coordinate must not stop the module");
 });
 
 test("the module renders and is discoverable by the picker", () => {

@@ -247,7 +247,7 @@ module_android() {
   local -a unknown=()
   mapfile -t unknown < <(cooee_android_unknown_params "${params[@]}")
   if (( ${#unknown[@]} )); then
-    warn "android: ignoring unrecognized platform param(s): ${unknown[*]} — expected an API level like 36, a minor-versioned one like 37.0 (API 37+ ships only as 37.0/37.1), or wear-NN."
+    cooee_error "android: ignoring unrecognized platform param(s): ${unknown[*]} — expected an API level like 36, a minor-versioned one like 37.0 (API 37+ ships only as 37.0/37.1), or wear-NN."
   fi
 
   local bare
@@ -340,7 +340,8 @@ module_android() {
       [[ $(uname -s) == Linux ]] || die "Provide sdkmanager on PATH for $(uname -s)"
       mkdir -p "$sdk/cmdline-tools"
       tmp=$(mktemp -d "$sdk/cmdline-tools/download.XXXXXX")
-      cooee_fetch https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip "$tmp/tools.zip"
+      cooee_fetch https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip "$tmp/tools.zip" \
+        || die "android: couldn't download the command-line tools (is dl.google.com reachable?)."
       cooee_verify_sha256 "$tmp/tools.zip" 0877a1d048fe4a24efe2eff536ca4223f7adeb58648bb81909d33c446918cfa8
       unzip -q "$tmp/tools.zip" -d "$tmp"
       [[ ! -e "$sdk/cmdline-tools/latest" ]] || die "Incomplete tools in $sdk/cmdline-tools/latest"
@@ -365,13 +366,20 @@ module_android() {
   if [[ ${COOEE_ACCEPT_ANDROID_LICENSES:-0} == 1 ]]; then
     (set +o pipefail; yes | "$manager" --sdk_root="$sdk" --licenses >/dev/null)
   fi
-  "$manager" --sdk_root="$sdk" "${packages[@]}" </dev/null
-  for l in "${all_levels[@]}"; do
-    [[ -d "$sdk/platforms/android-$l" ]] || die "Missing Android $l. Check SDK licenses with sdkmanager --licenses."
+  # One bad package fails the whole batch, so then take them one at a time and
+  # keep every package that does install. Each lands in the directory its id
+  # names ("platforms;android-36" -> platforms/android-36).
+  local p
+  if ! "$manager" --sdk_root="$sdk" "${packages[@]}" </dev/null; then
+    warn "android: sdkmanager couldn't install everything at once; trying each package on its own."
+    for p in "${packages[@]}"; do
+      [[ -d "$sdk/${p//;//}" ]] || "$manager" --sdk_root="$sdk" "$p" </dev/null || true
+    done
+  fi
+  for p in "${packages[@]}"; do
+    [[ -d "$sdk/${p//;//}" ]] \
+      || cooee_error "android: couldn't install '$p'. Check that it exists, that dl.google.com is reachable, and the SDK licenses (sdkmanager --licenses)."
   done
-
-  [[ -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]] ||
-    die "android: missing command-line tools in $sdk after installation"
 
   # Publish a conventional, guessable view of the SDK (symlinks +
   # a cmdline-tools/latest alias) and point ANDROID_HOME / sdk.dir / PATH at it,

@@ -18,7 +18,7 @@ module_node() {
     return 0
   fi
   log "Installing Node.js 22 LTS locally..."
-  cooee_install_tool node@22 node
+  cooee_install_tool node@22 node || die "node: couldn't install node@22 (see above; it needs github.com and the runtime's own download host)."
   command -v node >/dev/null 2>&1 || die "node not on PATH after install."
   ok "node ready: $(node --version 2>/dev/null)"
 
@@ -57,5 +57,5 @@ cooee_prefetch_npm() {
     out="$out2"
   fi
   printf '%s\n' "$out" >&2
-  warn "node: npm dependency install failed (continuing). Allowlist registry.npmjs.org, or set COOEE_NO_DEPS=1 to skip."
+  cooee_incomplete "node: npm dependency install failed (continuing). Allowlist registry.npmjs.org, or set COOEE_NO_DEPS=1 to skip."
 }

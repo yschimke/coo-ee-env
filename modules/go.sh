@@ -18,7 +18,7 @@ module_go() {
     return 0
   fi
   log "Installing Go toolchain locally..."
-  cooee_install_tool go go
+  cooee_install_tool go go || die "go: couldn't install go (see above; it needs github.com and the runtime's own download host)."
   command -v go >/dev/null 2>&1 || die "go not on PATH after install."
   add_env GOPATH "${GOPATH:-$HOME/go}"
   ok "go ready: $(go version 2>/dev/null)"
