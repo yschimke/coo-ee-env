@@ -55,3 +55,19 @@ test("the SDK's commands are linked into ~/.local/bin, leaving other people's al
   assert.ok(fs.existsSync(path.join(bin, "avdmanager")));
   assert.ok(!fs.existsSync(path.join(bin, "emulator")), "a tool the SDK lacks is not linked");
 });
+
+test("a box provisioned before the links existed gets them on the fast path", (t) => {
+  const home = box(t);
+  const sdk = path.join(home, "sdk");
+  fs.mkdirSync(path.join(sdk, "platform-tools"), { recursive: true });
+  fs.writeFileSync(path.join(sdk, "platform-tools/adb"), "#!/bin/sh\n", { mode: 0o755 });
+  const cfg = path.join(home, ".config/coo-ee");
+  fs.mkdirSync(cfg, { recursive: true });
+  fs.writeFileSync(path.join(cfg, "env.sh"), `export ANDROID_HOME=${sdk}\n`);
+  evalIn("android", `
+    COOEE_NO_ACTIVATE=1; COOEE_NO_NSS_CA=1; COOEE_NO_GRADLE_PROPS=1
+    cooee_already_provisioned() { return 0; }
+    cooee_build_brief_setup() { :; }
+    main`, home);
+  assert.equal(fs.readlinkSync(path.join(home, ".local/bin/adb")), path.join(sdk, "platform-tools/adb"));
+});
