@@ -104,6 +104,22 @@ cooee_android_discover_sdk() {
   return 1
 }
 
+# Link the SDK's commands into ~/.local/bin. Claude Code resets PATH in every
+# command it runs to the one the session started with, so the SDK dirs the
+# profile adds never reach an agent; ~/.local/bin is already on that PATH.
+# A command someone else put there is left alone.
+cooee_android_link_tools() {  # <sdk dir>
+  local bin="$HOME/.local/bin" tool link
+  mkdir -p "$bin" 2>/dev/null || return 0
+  for tool in platform-tools/adb cmdline-tools/latest/bin/sdkmanager cmdline-tools/latest/bin/avdmanager emulator/emulator; do
+    link="$bin/${tool##*/}"
+    [[ -x "$1/$tool" ]] || continue
+    [[ ! -e "$link" || "$(readlink "$link")" == */"$tool" ]] || continue
+    ln -sfn "$1/$tool" "$link" || warn "android: could not link ${tool##*/} into $bin."
+  done
+  return 0
+}
+
 cooee_present_android() {
   command -v adb >/dev/null 2>&1 || cooee_android_discover_sdk >/dev/null 2>&1
 }
@@ -297,6 +313,7 @@ module_android() {
       # adb/sdkmanager resolve here and in every later shell — the missing piece
       # that had the agent complaining about ANDROID_HOME.
       add_env PATH "$home/platform-tools:$home/cmdline-tools/latest/bin:$PATH"
+      cooee_android_link_tools "$home"
       cooee_android_pin_sdk_dir "$home"
       ok "android: adopted complete SDK at $home ($(adb --version 2>/dev/null | head -1 || echo adb))."
       return 0
@@ -388,6 +405,7 @@ module_android() {
   local bins="$home/platform-tools:$home/cmdline-tools/latest/bin"
   (( want_emu )) && bins+=":$home/emulator"
   add_env PATH "$bins:$PATH"
+  cooee_android_link_tools "$home"
 
   command -v adb >/dev/null 2>&1 || die "android: adb not on PATH after install ($home)."
   ok "android SDK ready at $home: $(adb --version 2>/dev/null | head -1 || echo adb)"
