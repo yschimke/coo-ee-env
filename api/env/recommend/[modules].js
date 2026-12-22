@@ -6,6 +6,7 @@
 // gets a human-readable list. See ../../../api/env/recommend.js and README.
 
 const { recommend } = require("../recommend");
+const { requestSegment } = require("../render");
 
 function toText(out) {
   const lines = [
@@ -24,7 +25,7 @@ function toText(out) {
 }
 
 module.exports = (req, res) => {
-  const seg = req.query && req.query.modules ? req.query.modules : "";
+  const seg = requestSegment(req.query);
   let out;
   try {
     out = recommend(seg);

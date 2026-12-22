@@ -100,7 +100,7 @@ test("a hook for a request with params can be fetched, and reads back as the sam
     execFile("bash", ["-c", command], { env: env(home, extra) }, (err, stdout) => (err ? reject(err) : resolve(stdout))));
   assert.equal(out, "hook-ran\n");
   assert.equal(urls.length, 1);
-  assert.equal(urls[0].split("/").length, 2, "one path segment, which is all the service routes");
+  assert.equal(urls[0].split("/").length, 2, "one path segment, the form every deployment routes");
   assert.equal(decodeURIComponent(urls[0]), `/${segment}`);
   assert.equal(evalIn("base", "cooee_previous_segment", home, extra), segment);
 });

@@ -380,7 +380,7 @@ cooee_hook_segment() {
 
 # The URL the hook fetches a segment from. Brackets are percent-encoded because
 # curl reads a raw [17,21] as a glob range and fails, and slashes (skills[a/b])
-# because the service routes on a single path segment.
+# so the request stays one path segment, the form every deployment routes.
 cooee_hook_url() {  # <segment>
   local seg=$1
   seg=${seg//\[/%5B}; seg=${seg//\]/%5D}; seg=${seg//\//%2F}

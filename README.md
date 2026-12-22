@@ -1007,7 +1007,8 @@ api/env/recommend.js           pure recommender: affinity table + scoring (unit-
 api/env/recommend/[modules].js Vercel handler wrapping recommend()
 api/modules.js                 JSON module catalog (name + software blurb) for the picker
 public/index.html              landing page: autocomplete picker -> the one-liner
-vercel.json                    routes /env/:modules, /recommend/:modules, /:modules
+vercel.json                    routes /env/:modules, /recommend/:modules, /:modules (raw slashes
+                               allowed inside brackets: skills[owner/repo])
 ```
 
 `render()` sorts + dedupes modules and always puts `base` first, so
