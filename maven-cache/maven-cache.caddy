@@ -1,0 +1,76 @@
+# maven.coo.ee, the private Maven cache (deploy/maven-cache). docker-compose.override.yml mounts this at
+# /run/caddy-sites/maven-cache.caddy, joins Caddy to the cache's internal edge network, which
+# deploy/maven-cache/prepare.sh creates before sync validates Caddy, and mounts the cache's data volume
+# read-only at /srv/maven-cache and its /cached index read-only at /srv/maven-cache-index. DNS: CNAME
+# to preview.coo.ee.
+maven.coo.ee {
+	import edge_common
+	header X-Robots-Tag "noindex, nofollow"
+
+	# Only artifact reads reach Reposilite. Its dashboard, /api (tokens, console, settings) and every
+	# write method stay unreachable from outside; operators use them from the host (README.md).
+	@artifacts {
+		method GET HEAD
+		path /central/* /google/* /gradle-plugins/* /jitpack/* /apollo-snapshots/* /a8c/*
+	}
+	handle @artifacts {
+		reverse_proxy maven-cache:8080
+	}
+
+	# /cached/<repository>/...: what the cache has ALREADY stored, without a token, for builds that add it
+	# as an extra repository ahead of their own. Caddy alone answers, from the read-only store: never
+	# Reposilite, never upstream, so nobody can make the cache fetch anything through here.
+	#
+	# Gradle falls through to its next repository on a 404 but fails the build on a 5xx, a hang, or any
+	# artifact that 404s after the metadata was served: it takes every file of a module from the
+	# repository that answered its .module or .pom. So every answer is a stored file or a 404, and a
+	# .pom/.module is served only once deploy/maven-cache/cached-index.py has marked it complete: every
+	# file of every variant its .module lists is stored (a plain-Maven POM: its main .jar/.aar/.klib).
+	# The markers live in their own volume, which is only tested here, never served. maven-metadata.xml
+	# is never served: a stale copy could pin a snapshot. Without it, dynamic versions and snapshots
+	# resolve upstream as before.
+	@cached {
+		method GET HEAD
+		path /cached/central/* /cached/google/* /cached/gradle-plugins/* /cached/apollo-snapshots/* /cached/a8c/*
+	}
+	handle @cached {
+		uri strip_prefix /cached
+		root * /srv/maven-cache/repositories
+		# No path segment may start with a dot (no `..`, hidden or temporary file), and nothing outside
+		# repositories/: the volume's root also holds Reposilite's database.
+		@metadata path_regexp meta ^/(central|google|gradle-plugins|apollo-snapshots|a8c)/((?:[^/.][^/]*/)+)([^/.][^/]*)\.(pom|module)$
+		handle @metadata {
+			# The indexer's marker for this very file: an empty file at the same path in the index.
+			@complete file {
+				root /srv/maven-cache-index
+				try_files /{re.meta.1}/{re.meta.2}{re.meta.3}.{re.meta.4}
+			}
+			handle @complete {
+				file_server
+			}
+			handle {
+				respond 404
+			}
+		}
+		@artifact path_regexp ^/(central|google|gradle-plugins|apollo-snapshots|a8c)/([^/.][^/]*/)+[^/.][^/]*\.(jar|war|aar|klib|zip|gz|tgz|exe|md5|sha1|sha256|sha512|asc)$
+		handle @artifact {
+			file_server {
+				hide .*
+			}
+		}
+		handle {
+			respond 404
+		}
+	}
+	# Whatever goes wrong under /cached (an unreadable file, a missing mount) is a 404 too, never a 5xx.
+	handle_errors {
+		@cachedError expression {http.request.orig_uri.path}.startsWith("/cached/")
+		handle @cachedError {
+			respond 404
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}

@@ -1,0 +1,326 @@
+{
+  "authentication": {
+    "bruteForceProtection": {
+      "enabled": true,
+      "maxAttempts": 10,
+      "banDurationSeconds": 900
+    },
+    "ldap": {
+      "enabled": false,
+      "ssl": false,
+      "hostname": "",
+      "port": 389,
+      "baseDn": "",
+      "searchUserDn": "",
+      "searchUserPassword": "",
+      "typeAttribute": "person",
+      "userAttribute": "cn",
+      "userFilter": "",
+      "userType": "PERSISTENT"
+    }
+  },
+  "frontend": {
+    "id": "maven-coo-ee",
+    "title": "maven.coo.ee",
+    "description": "Private Maven cache",
+    "organizationWebsite": "https://preview.coo.ee",
+    "organizationLogo": "",
+    "privacyPolicy": "",
+    "icpLicense": ""
+  },
+  "maven": {
+    "repositories": [
+      {
+        "id": "central",
+        "visibility": "PRIVATE",
+        "redeployment": false,
+        "preserveSnapshots": false,
+        "storageProvider": {
+          "type": "fs",
+          "quota": "20GB",
+          "mount": ""
+        },
+        "storagePolicy": "PRIORITIZE_UPSTREAM_METADATA",
+        "metadataMaxAge": 600,
+        "resolutionCacheMaxEntries": 0,
+        "proxied": [
+          {
+            "reference": "https://repo.maven.apache.org/maven2",
+            "store": true,
+            "allowedGroups": [],
+            "blockedGroups": [],
+            "allowedExtensions": [
+              ".jar",
+              ".war",
+              ".aar",
+              ".pom",
+              ".xml",
+              ".module",
+              ".klib",
+              ".zip",
+              ".gz",
+              ".tgz",
+              ".exe",
+              ".md5",
+              ".sha1",
+              ".sha256",
+              ".sha512",
+              ".asc"
+            ],
+            "connectTimeout": 5,
+            "readTimeout": 60,
+            "httpProxy": "",
+            "authenticatedFetchingOnly": false
+          }
+        ],
+        "parallelMetadataLookup": false,
+        "resolutionCacheLevel": "NEGATIVE_CACHING"
+      },
+      {
+        "id": "google",
+        "visibility": "PRIVATE",
+        "redeployment": false,
+        "preserveSnapshots": false,
+        "storageProvider": {
+          "type": "fs",
+          "quota": "10GB",
+          "mount": ""
+        },
+        "storagePolicy": "PRIORITIZE_UPSTREAM_METADATA",
+        "metadataMaxAge": 600,
+        "resolutionCacheMaxEntries": 0,
+        "proxied": [
+          {
+            "reference": "https://dl.google.com/dl/android/maven2",
+            "store": true,
+            "allowedGroups": [],
+            "blockedGroups": [],
+            "allowedExtensions": [
+              ".jar",
+              ".war",
+              ".aar",
+              ".pom",
+              ".xml",
+              ".module",
+              ".klib",
+              ".zip",
+              ".gz",
+              ".tgz",
+              ".exe",
+              ".md5",
+              ".sha1",
+              ".sha256",
+              ".sha512",
+              ".asc"
+            ],
+            "connectTimeout": 5,
+            "readTimeout": 60,
+            "httpProxy": "",
+            "authenticatedFetchingOnly": false
+          }
+        ],
+        "parallelMetadataLookup": false,
+        "resolutionCacheLevel": "NEGATIVE_CACHING"
+      },
+      {
+        "id": "gradle-plugins",
+        "visibility": "PRIVATE",
+        "redeployment": false,
+        "preserveSnapshots": false,
+        "storageProvider": {
+          "type": "fs",
+          "quota": "2GB",
+          "mount": ""
+        },
+        "storagePolicy": "PRIORITIZE_UPSTREAM_METADATA",
+        "metadataMaxAge": 600,
+        "resolutionCacheMaxEntries": 0,
+        "proxied": [
+          {
+            "reference": "https://plugins.gradle.org/m2",
+            "store": true,
+            "allowedGroups": [],
+            "blockedGroups": [],
+            "allowedExtensions": [
+              ".jar",
+              ".war",
+              ".aar",
+              ".pom",
+              ".xml",
+              ".module",
+              ".klib",
+              ".zip",
+              ".gz",
+              ".tgz",
+              ".exe",
+              ".md5",
+              ".sha1",
+              ".sha256",
+              ".sha512",
+              ".asc"
+            ],
+            "connectTimeout": 5,
+            "readTimeout": 60,
+            "httpProxy": "",
+            "authenticatedFetchingOnly": false
+          }
+        ],
+        "parallelMetadataLookup": false,
+        "resolutionCacheLevel": "NEGATIVE_CACHING"
+      },
+      {
+        "id": "jitpack",
+        "visibility": "PRIVATE",
+        "redeployment": false,
+        "preserveSnapshots": false,
+        "storageProvider": {
+          "type": "fs",
+          "quota": "2GB",
+          "mount": ""
+        },
+        "storagePolicy": "PRIORITIZE_UPSTREAM_METADATA",
+        "metadataMaxAge": 600,
+        "resolutionCacheMaxEntries": 0,
+        "proxied": [
+          {
+            "reference": "https://jitpack.io",
+            "store": false,
+            "allowedGroups": [],
+            "blockedGroups": [],
+            "allowedExtensions": [
+              ".jar",
+              ".war",
+              ".aar",
+              ".pom",
+              ".xml",
+              ".module",
+              ".klib",
+              ".zip",
+              ".gz",
+              ".tgz",
+              ".exe",
+              ".md5",
+              ".sha1",
+              ".sha256",
+              ".sha512",
+              ".asc"
+            ],
+            "connectTimeout": 5,
+            "readTimeout": 60,
+            "httpProxy": "",
+            "authenticatedFetchingOnly": false
+          }
+        ],
+        "parallelMetadataLookup": false,
+        "resolutionCacheLevel": "NEGATIVE_CACHING"
+      },
+      {
+        "id": "apollo-snapshots",
+        "visibility": "PRIVATE",
+        "redeployment": false,
+        "preserveSnapshots": false,
+        "storageProvider": {
+          "type": "fs",
+          "quota": "1GB",
+          "mount": ""
+        },
+        "storagePolicy": "PRIORITIZE_UPSTREAM_METADATA",
+        "metadataMaxAge": 60,
+        "resolutionCacheMaxEntries": 0,
+        "proxied": [
+          {
+            "reference": "https://storage.googleapis.com/apollo-snapshots/m2",
+            "store": true,
+            "allowedGroups": [],
+            "blockedGroups": [],
+            "allowedExtensions": [
+              ".jar",
+              ".war",
+              ".aar",
+              ".pom",
+              ".xml",
+              ".module",
+              ".klib",
+              ".zip",
+              ".gz",
+              ".tgz",
+              ".exe",
+              ".md5",
+              ".sha1",
+              ".sha256",
+              ".sha512",
+              ".asc"
+            ],
+            "connectTimeout": 5,
+            "readTimeout": 60,
+            "httpProxy": "",
+            "authenticatedFetchingOnly": false
+          }
+        ],
+        "parallelMetadataLookup": false,
+        "resolutionCacheLevel": "NEGATIVE_CACHING"
+      },
+      {
+        "id": "a8c",
+        "visibility": "PRIVATE",
+        "redeployment": false,
+        "preserveSnapshots": false,
+        "storageProvider": {
+          "type": "fs",
+          "quota": "1GB",
+          "mount": ""
+        },
+        "storagePolicy": "PRIORITIZE_UPSTREAM_METADATA",
+        "metadataMaxAge": 600,
+        "resolutionCacheMaxEntries": 0,
+        "proxied": [
+          {
+            "reference": "https://a8c-libs.s3.amazonaws.com/android",
+            "store": true,
+            "allowedGroups": [],
+            "blockedGroups": [],
+            "allowedExtensions": [
+              ".jar",
+              ".war",
+              ".aar",
+              ".pom",
+              ".xml",
+              ".module",
+              ".klib",
+              ".zip",
+              ".gz",
+              ".tgz",
+              ".exe",
+              ".md5",
+              ".sha1",
+              ".sha256",
+              ".sha512",
+              ".asc"
+            ],
+            "connectTimeout": 5,
+            "readTimeout": 60,
+            "httpProxy": "",
+            "authenticatedFetchingOnly": false
+          }
+        ],
+        "parallelMetadataLookup": false,
+        "resolutionCacheLevel": "NEGATIVE_CACHING"
+      }
+    ]
+  },
+  "javadoc": {
+    "enabled": false,
+    "suffixes": [
+      "-javadoc.jar",
+      "-groovydoc.jar"
+    ]
+  },
+  "statistics": {
+    "enabled": false,
+    "resolvedRequestsInterval": "MONTHLY"
+  },
+  "web": {
+    "forwardedIp": "X-Forwarded-For",
+    "forwardedPrefix": ""
+  }
+}
