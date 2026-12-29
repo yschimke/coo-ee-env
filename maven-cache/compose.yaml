@@ -1,0 +1,116 @@
+name: maven-cache
+# A private, read-only Maven cache (Reposilite) behind the edge Caddy at maven.coo.ee. See README.md.
+services:
+  # The data volume starts out root-owned (the image declares VOLUME /app/data), and reposilite runs
+  # as uid 977 with no capabilities, so it cannot take it over itself. This one-shot does, and only it
+  # holds CHOWN. The /cached index volume gets the same owner, for the indexer.
+  init-data:
+    image: &image ghcr.io/dzikoysk/reposilite:3.6.10@sha256:4451d9c65f8ce5477bce0cabdc9484cf1409313fab5c44a25d214a90e41b80f0
+    user: "0:0"
+    entrypoint: [chown, "977:977", /app/data, /index]
+    volumes: [data:/app/data, index:/index]
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+    logging: &logging
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+  reposilite:
+    image: *image
+    depends_on:
+      init-data:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    # Non-root from the start: the image's entrypoint then execs java directly instead of chowning /app.
+    user: "977:977"
+    environment:
+      # sqlite-jdbc unpacks its native library and loads it from there; /tmp stays noexec.
+      JAVA_OPTS: -Xmx384m -Dorg.sqlite.tmpdir=/opt/sqlite-native
+      # The repositories live in configuration.shared.json, read-only, so the dashboard cannot change
+      # them. No credential is configured here: tokens, the admin one included, are persistent tokens
+      # in the data volume's database, stored hashed.
+      REPOSILITE_OPTS: >-
+        --shared-configuration=/etc/reposilite/configuration.shared.json
+        --disable-interactive-console
+        --no-color
+    # Reposilite takes a manager token only as a --token argument, an in-memory token for that run.
+    # It is read here from private/bootstrap_token only while that file exists, which is just long
+    # enough to create the persistent admin token (README.md), so it never sits in the environment,
+    # `docker inspect` or a rendered Compose model.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ -s /run/maven-cache/bootstrap_token ]; then
+          REPOSILITE_OPTS="$$REPOSILITE_OPTS --token=bootstrap:$$(cat /run/maven-cache/bootstrap_token)"
+          export REPOSILITE_OPTS
+        fi
+        exec /app/entrypoint.sh
+    volumes:
+      - data:/app/data
+      - ./configuration.shared.json:/etc/reposilite/configuration.shared.json:ro
+      - ./private:/run/maven-cache:ro
+    tmpfs:
+      - /tmp
+      - /var/log/reposilite:uid=977,gid=977,mode=0700
+      - /opt/sqlite-native:exec,uid=977,gid=977,mode=0700,size=16m
+    networks:
+      # Caddy's only way in. Internal: nothing on it reaches the internet or the other stacks.
+      edge:
+        aliases: [maven-cache]
+      # Outbound only, to fetch from the upstream repositories. No published ports.
+      egress: {}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 640m
+    cpus: 1.0
+    pids_limit: 256
+    logging: *logging
+  # Marks which stored modules /cached may answer metadata for: those whose every file is stored
+  # (cached-index.py, README.md). It reads the store and writes only the index, which Caddy mounts
+  # read-only; no network, no capabilities. A pass a minute, so a module is servable within a minute
+  # of its last file being stored, and loses its marker within a minute of a file going.
+  cached-index:
+    image: python:3.14-alpine3.22@sha256:6b91e66ab2a880ce9ca5a1b91c70f45963ff71ff68268df056336e1a657d5efd
+    depends_on:
+      init-data:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    user: "977:977"
+    entrypoint: [python3, -I, /opt/cached-index.py, /data/repositories, /index, --every, "60"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - data:/data:ro
+      - index:/index
+      - ./cached-index.py:/opt/cached-index.py:ro
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 0.25
+    pids_limit: 16
+    logging: *logging
+networks:
+  # Created once on the host (`docker network create --internal maven-cache_edge`) and owned by
+  # neither project, so a `down` here cannot remove the network Caddy needs to start.
+  edge:
+    external: true
+    name: maven-cache_edge
+  egress: {}
+volumes:
+  # Created once on the host by prepare.sh and owned by neither project, like the edge network:
+  # Caddy mounts it read-only to serve /cached (deploy/image/maven-cache.caddy), and a `down`
+  # here must not take it from under Caddy. A volume Compose created earlier is adopted as it is.
+  data:
+    external: true
+    # Overridden only by test-maven-cache-live.sh, so a test run can never touch the real store.
+    name: ${MAVEN_CACHE_DATA_VOLUME:-maven-cache_data}
+  # The /cached index, shared the same way: the indexer writes it, Caddy mounts it read-only.
+  index:
+    external: true
+    name: ${MAVEN_CACHE_INDEX_VOLUME:-maven-cache_index}

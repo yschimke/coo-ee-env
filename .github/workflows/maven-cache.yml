@@ -1,0 +1,27 @@
+name: maven-cache
+# The Maven cache's own tests (maven-cache/README.md), only when it changes. The deployment takes the
+# newest commit on main whose run here passed, so this must also run there. No secret is used.
+on:
+  pull_request:
+    paths: [maven-cache/**, .github/workflows/maven-cache.yml]
+  push:
+    branches: [main]
+    paths: [maven-cache/**, .github/workflows/maven-cache.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: maven-cache-${{ github.event_name }}-${{ github.head_ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash maven-cache/test-maven-cache.sh
+      - run: docker compose -f maven-cache/compose.yaml config --quiet
+      - run: bash maven-cache/test-cached-index.sh
+      - run: bash maven-cache/test-maven-cache-live.sh

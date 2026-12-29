@@ -1157,6 +1157,11 @@ steps (no secrets live in the repo), kept here for reference:
   representations cached separately. HTTPS only.
 - **Later:** version pinning (`/java,android@v1`) for reproducible installs.
 
+## Maven cache
+
+[`maven-cache/`](./maven-cache) is the read-only Maven cache behind `maven.coo.ee`. It is not part of the
+`env.coo.ee` service; it is here so that its tests run in public.
+
 ## License
 
 [Apache License 2.0](./LICENSE).
